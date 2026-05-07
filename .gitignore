@@ -1,0 +1,32 @@
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# Training artefacts and experiment tracking
+wandb/
+logs/
+detseg_output*/
+*_best.pth
+*.ckpt
+*.pt
+
+# Generated datasets and heavy numeric arrays
+yolo_dataset*/
+*.npy
+*.npz
+
+# Local/generated visual outputs
+visualizations/
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

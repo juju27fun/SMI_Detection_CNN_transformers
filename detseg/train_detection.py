@@ -1,0 +1,1003 @@
+"""YOLO 1D detection training entry point.
+
+Trains a backbone + YoloHead1D detector on `yolo_dataset/` with W&B logging,
+cosine LR schedule, best-val checkpoint, and a post-test pass that reports
+mAP@{0.3, 0.5, 0.7} plus efficiency metrics (params, MACs, latency, RAM,
+state_dict size).
+
+The W&B metric names follow `.claude/rules/metrics-conventions.md`:
+  - Per-epoch:   epoch, train/loss, val/loss, val/accuracy, epoch_time_sec,
+                 learning_rate
+  - Summary:     best_val_accuracy, best_epoch, total_training_time_sec,
+                 final_val_accuracy, final_val_loss, model_size_params,
+                 dataset_size
+  - Test prefix: test/mAP@0.3, test/mAP@0.5, test/mAP@0.7, test/mAP_mean
+  - Efficiency:  inference_latency_median_ms, peak_ram_mb, model_size_mb,
+                 model_macs
+
+By convention, `val/accuracy = val/mAP@0.5` so a single dashboard works for
+both classification and detection runs in the `Detection_benchmark` project.
+
+Usage:
+    python -m detseg.train_detection \
+        --backbone fcn1d --epochs 50 --batch-size 32 --seed 42 --wandb-offline
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import pathlib
+import sys
+import time
+from datetime import datetime
+
+import numpy as np
+import torch
+import wandb
+from torch.utils.data import DataLoader
+
+from detseg.data import AdaptiveBandpassDecimate, YoloSignalDataset, yolo_collate
+from detseg.losses import DETR1DLoss, FCOS1DLoss, Yolo1DLoss
+from detseg.metrics import (
+    compute_confusion_at_threshold,
+    compute_map1d,
+    compute_map1d_coco,
+    compute_pr_curves_per_class,
+    compute_prf_at_threshold,
+    decode_detr_predictions,
+    decode_fcos_predictions,
+    decode_predictions,
+    pick_best_f1_threshold,
+    report_collar_f1_tight_loose,
+)
+from detseg.metrics.scale_analysis import collect_scale_metrics
+from detseg.metrics.tide import compute_tide, compute_tide_dap
+from detseg.models import build_detector, scale_to_budget
+
+_SUPPORTS_FINAL_STRIDE = {"fcn1d", "inception1d", "tcn1d", "conv1d_gap"}
+
+# Make P0 utilities importable for MACs / latency / RAM / size profiling.
+_P0 = pathlib.Path(__file__).resolve().parents[2] / "P0"
+if str(_P0) not in sys.path:
+    sys.path.insert(0, str(_P0))
+
+from training_utils import (  # noqa: E402
+    compute_model_macs,
+    measure_inference_latency,
+    measure_model_size,
+    measure_peak_ram,
+)
+
+CLASS_NAMES = ["2um", "4um", "10um"]
+NUM_CLASSES = 3
+WANDB_PROJECT = "Detection_benchmark"
+
+
+def _infer_decim_chunk_length(data_dir: str, native_length: int) -> int | None:
+    """Infer the source-segment length for long-sequence decimation."""
+    yaml_path = pathlib.Path(data_dir) / "dataset.yaml"
+    if not yaml_path.exists():
+        return None
+    try:
+        import yaml
+    except ImportError:
+        return None
+    with yaml_path.open("r") as f:
+        meta = yaml.safe_load(f) or {}
+    signal_lengths = meta.get("signal_lengths") or {}
+    source_segment = signal_lengths.get("source_segment")
+    if source_segment is None:
+        return None
+    source_segment = int(source_segment)
+    if 0 < source_segment < native_length and native_length % source_segment == 0:
+        return source_segment
+    return None
+
+
+# ───────────────────────────────────────────────────────────────────
+# Evaluation helpers
+# ───────────────────────────────────────────────────────────────────
+def _predictions_and_gts(model, loader, device, input_length, decode_fn):
+    """Run the model over a loader and return (preds, gts) lists for mAP.
+
+    ``decode_fn`` is a head-specific closure ``out -> list[list[(cls, score, l, r)]]``
+    that knows the correct decoder (``decode_predictions`` / ``decode_fcos_predictions``
+    / ``decode_detr_predictions``) and its arguments.
+    """
+    model.train(False)
+    preds_all, gts_all = [], []
+    with torch.no_grad():
+        for signals, targets in loader:
+            signals = signals.to(device)
+            out = model(signals)
+            preds = decode_fn(out)
+            preds_all.extend(preds)
+            for tgt in targets:
+                if tgt.numel() == 0:
+                    gts_all.append([])
+                else:
+                    rows = []
+                    for r in tgt:
+                        cid = int(r[0].item())
+                        cn = float(r[1].item())
+                        wn = float(r[2].item())
+                        l = (cn - wn / 2) * input_length
+                        r2 = (cn + wn / 2) * input_length
+                        rows.append((cid, l, r2))
+                    gts_all.append(rows)
+    return preds_all, gts_all
+
+
+def _extended_test_metrics(
+    val_preds, val_gts, test_preds, test_gts, input_length,
+    collar_mode: str = "absolute",
+):
+    """Compute the publication-track metrics on top of the baseline mAP.
+
+    - COCO mAP@0.5, mAP@0.75, mAP@[0.5:0.95] on test.
+    - F1-optimal operating threshold picked on val; reports per-class P/R/F1
+      at that threshold on test (micro + macro).
+    - Collar F1 at a tight (5 samples) and loose (input_length / 200) tolerance.
+    - TIDE summary + DeltaAP on test at IoU=0.5.
+    - Event-duration and event-density AP breakdowns on test.
+    """
+    coco = compute_map1d_coco(test_preds, test_gts, num_classes=NUM_CLASSES)
+    best_thresh, prf_best_val = pick_best_f1_threshold(
+        val_preds, val_gts, num_classes=NUM_CLASSES, iou_thresh=0.5,
+    )
+    prf_test = compute_prf_at_threshold(
+        test_preds, test_gts, num_classes=NUM_CLASSES,
+        score_thresh=best_thresh, iou_thresh=0.5,
+    )
+    if collar_mode == "relative_duration":
+        # Relative collars are fractions of GT duration, matching sed_eval.
+        # Tight ≈ ±10 % of each event, loose ≈ ±20 %.
+        tight_collar = 0.10
+        loose_collar = 0.20
+    else:
+        tight_collar = 5.0
+        loose_collar = max(input_length / 200.0, 10.0)
+    collar = report_collar_f1_tight_loose(
+        test_preds, test_gts, num_classes=NUM_CLASSES,
+        tight_collar=tight_collar, loose_collar=loose_collar,
+        score_thresh=best_thresh,
+        collar_mode=collar_mode,
+    )
+    tide_summary = compute_tide(
+        test_preds, test_gts, num_classes=NUM_CLASSES, main_iou=0.5,
+    )
+    tide_dap = compute_tide_dap(
+        test_preds, test_gts, num_classes=NUM_CLASSES, iou_thresh=0.5,
+    )
+    scale = collect_scale_metrics(
+        test_preds, test_gts, num_classes=NUM_CLASSES,
+        iou_thresholds=(0.3, 0.5, 0.7),
+    )
+    pr_curves = compute_pr_curves_per_class(
+        test_preds, test_gts, num_classes=NUM_CLASSES, iou_thresh=0.5,
+    )
+    confusion = compute_confusion_at_threshold(
+        test_preds, test_gts, num_classes=NUM_CLASSES,
+        score_thresh=best_thresh, iou_thresh=0.5,
+    )
+    return {
+        "coco": coco,
+        "f1_operating_threshold_val": best_thresh,
+        "prf_val_at_best": prf_best_val,
+        "prf_test_at_best": prf_test,
+        "collar_f1": collar,
+        "tide": {
+            "counts": tide_summary["counts"],
+            "fractions": tide_summary["fractions"],
+            "per_class_counts": tide_summary["per_class_counts"],
+            "total_predictions": tide_summary["total_predictions"],
+            "total_ground_truths": tide_summary["total_ground_truths"],
+        },
+        "tide_dap": tide_dap,
+        "scale": scale,
+        "pr_curves": pr_curves,
+        "confusion": confusion.tolist(),
+    }
+
+
+def _evaluate(model, loader, compute_loss_fn, decode_fn, device, input_length):
+    """Compute val loss + mAP in a single pass (but two loops, for clarity)."""
+    model.train(False)
+    total_loss = 0.0
+    n_batches = 0
+    with torch.no_grad():
+        for signals, targets in loader:
+            signals = signals.to(device)
+            out = model(signals)
+            loss, _ = compute_loss_fn(out, targets)
+            total_loss += float(loss.item())
+            n_batches += 1
+    val_loss = total_loss / max(n_batches, 1)
+
+    preds, gts = _predictions_and_gts(
+        model, loader, device, input_length, decode_fn
+    )
+    m = compute_map1d(
+        preds, gts, num_classes=NUM_CLASSES, iou_thresholds=(0.3, 0.5, 0.7),
+    )
+    return val_loss, m, preds, gts
+
+
+# ───────────────────────────────────────────────────────────────────
+# Argument parsing
+# ───────────────────────────────────────────────────────────────────
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="YOLO 1D detection training.")
+    # Model
+    p.add_argument("--backbone", type=str, default="fcn1d",
+                   choices=["fcn1d", "resnet1d", "inception1d", "tcn1d",
+                            "conv1d_gap", "swin1d", "convnext1d", "patchtst"])
+    p.add_argument("--head", type=str, default="yolo",
+                   choices=["yolo", "fcos", "detr"],
+                   help="Detection head: yolo (single-scale legacy), fcos (multi-scale "
+                        "per-level cls/reg/ctr), detr (set prediction, no NMS).")
+    p.add_argument("--num-queries", type=int, default=30,
+                   help="Only for --head detr: number of learned object queries.")
+    p.add_argument("--fcos-use-fpn", action="store_true", default=True,
+                   help="Only for --head fcos: add a top-down FPN-1D between backbone and head.")
+    p.add_argument("--no-fcos-fpn", dest="fcos_use_fpn", action="store_false",
+                   help="Disable the FCOS FPN.")
+    p.add_argument("--final-stride", type=int, default=32,
+                   help="Stride of the backbone reducer (ignored for resnet1d/swin1d/convnext1d, which have native strides).")
+    p.add_argument("--param-budget", type=int, default=None,
+                   help="Target trainable-parameter count. When set, the backbone is "
+                        "scaled via scale_to_budget so cross-backbone comparisons are "
+                        "at matched capacity. Typical values: 500000, 2000000, 10000000.")
+    p.add_argument("--param-budget-tolerance", type=float, default=0.2,
+                   help="Acceptable relative deviation around --param-budget (default 0.2 = ±20%).")
+    # Data
+    p.add_argument("--data-dir", type=str, default="yolo_dataset")
+    p.add_argument("--num-workers", type=int, default=2)
+    p.add_argument("--decim-factor", type=int, default=1,
+                   help="Stride-decimation factor applied via AdaptiveBandpassDecimate "
+                        "(FFT bandpass + strided slicing). 1 disables the transform "
+                        "(default). Must divide --native-length exactly.")
+    p.add_argument("--native-length", type=int, default=65536,
+                   help="Pre-decimation signal length (samples). Default 65536 matches "
+                        "the long-sequence dataset (nseq=4 x 16384). Use 16384 for the "
+                        "single-segment dataset.")
+    p.add_argument("--decim-segment-length", type=int, default=None,
+                   help="Optional native-domain source segment length for decimation. "
+                        "When omitted, train_detection reads dataset.yaml "
+                        "signal_lengths.source_segment when available. Filtering each "
+                        "source segment independently avoids FFT leakage across "
+                        "artificial joins in yolo_dataset_long.")
+    # Training
+    p.add_argument("--epochs", type=int, default=50)
+    p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument("--lr", type=float, default=2e-3,
+                   help="Base LR. If both --lr-cnn and --lr-transformer are set, this is ignored.")
+    p.add_argument("--lr-cnn", type=float, default=None,
+                   help="Per-family LR for CNN parameters. Defaults to --lr.")
+    p.add_argument("--lr-transformer", type=float, default=None,
+                   help="Per-family LR for transformer parameters (attention modules, object queries). "
+                        "Defaults to --lr / 20 (i.e. 1e-4 when --lr=2e-3), which matches standard DETR recipes.")
+    p.add_argument("--lr-warmup-epochs", type=int, default=0,
+                   help="Linear warmup over the first N epochs before cosine. Recommended ≥3 for DETR.")
+    p.add_argument("--init-from-classif", type=str, default=None,
+                   help="Path to a P0 classification checkpoint to warm-start the detection backbone. "
+                        "Classifier-head weights are skipped automatically.")
+    p.add_argument("--weight-decay", type=float, default=1e-4)
+    p.add_argument("--grad-clip-norm", type=float, default=1.0,
+                   help="Max L2 norm for gradient clipping. 0 disables clipping. "
+                        "Strongly recommended for DETR and Swin.")
+    p.add_argument("--amp", action="store_true",
+                   help="Enable mixed-precision training (bf16 by default on "
+                        "CUDA). Eval stays in fp32 so mAP is comparable with "
+                        "fp32 runs.")
+    p.add_argument("--amp-dtype", choices=["bf16", "fp16"], default="bf16",
+                   help="Autocast dtype when --amp is set. bf16 (default) needs "
+                        "no loss scaler on Ampere+. fp16 uses torch.amp.GradScaler.")
+    p.add_argument("--optimizer", choices=["adam", "adamw", "sgd"], default="adamw")
+    p.add_argument("--momentum", type=float, default=0.9)
+    p.add_argument("--scheduler", choices=["none", "cosine", "plateau"], default="cosine")
+    p.add_argument("--patience", type=int, default=0,
+                   help="Early stopping patience (0 = disabled).")
+    # Loss — YOLO head
+    p.add_argument("--pos-weight", type=float, default=None,
+                   help="BCE positive weight for objectness (yolo head). None = auto from batch.")
+    p.add_argument("--lambda-obj", type=float, default=1.0, help="YOLO objectness weight.")
+    p.add_argument("--lambda-cls", type=float, default=0.5,
+                   help="Classification weight. Used by all heads.")
+    p.add_argument("--lambda-box", type=float, default=5.0, help="YOLO box regression weight.")
+    # Loss — FCOS head
+    p.add_argument("--lambda-bbox", type=float, default=1.0,
+                   help="FCOS IoU regression weight.")
+    p.add_argument("--lambda-ctr", type=float, default=1.0,
+                   help="FCOS centerness weight.")
+    # Loss — DETR head
+    p.add_argument("--lambda-l1", type=float, default=5.0,
+                   help="DETR L1 box regression weight.")
+    p.add_argument("--lambda-giou", type=float, default=2.0,
+                   help="DETR 1D-IoU box regression weight.")
+    p.add_argument("--no-object-weight", type=float, default=0.1,
+                   help="DETR cross-entropy downweight on the background class.")
+    # Decoding
+    p.add_argument("--score-thresh", type=float, default=0.3)
+    p.add_argument("--nms-iou", type=float, default=0.5)
+    p.add_argument("--collar-mode", choices=["absolute", "relative_duration"],
+                   default="absolute",
+                   help="Tolerance metric mode. 'absolute' uses fixed sample counts "
+                        "(default, legacy). 'relative_duration' expresses the collar "
+                        "as a fraction of each GT duration, matching sed_eval.")
+    # Bookkeeping
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--run-id", type=str, default="run1")
+    p.add_argument("--output-dir", type=str, default="detseg_output")
+    p.add_argument("--wandb-offline", action="store_true")
+    p.add_argument("--no-wandb", action="store_true",
+                   help="Disable W&B entirely (dry-run).")
+    return p
+
+
+# ───────────────────────────────────────────────────────────────────
+# Factories
+# ───────────────────────────────────────────────────────────────────
+def _create_optimizer(model, args):
+    # If per-family LR is explicitly requested, use family_lr_groups.
+    use_family = (args.lr_cnn is not None) or (args.lr_transformer is not None)
+    if use_family:
+        from detseg.training_policies import family_lr_groups
+        lr_cnn = args.lr_cnn if args.lr_cnn is not None else args.lr
+        lr_tr = args.lr_transformer if args.lr_transformer is not None else max(args.lr / 20.0, 1e-5)
+        groups = family_lr_groups(model, lr_cnn=lr_cnn, lr_transformer=lr_tr, weight_decay=args.weight_decay)
+        if args.optimizer == "adam":
+            return torch.optim.Adam(groups, lr=lr_cnn)
+        if args.optimizer == "adamw":
+            return torch.optim.AdamW(groups, lr=lr_cnn)
+        if args.optimizer == "sgd":
+            return torch.optim.SGD(groups, lr=lr_cnn, momentum=args.momentum)
+        raise ValueError(f"Unknown optimizer {args.optimizer!r}")
+    if args.optimizer == "adam":
+        return torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    if args.optimizer == "adamw":
+        return torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    if args.optimizer == "sgd":
+        return torch.optim.SGD(
+            model.parameters(), lr=args.lr, weight_decay=args.weight_decay,
+            momentum=args.momentum,
+        )
+    raise ValueError(f"Unknown optimizer {args.optimizer!r}")
+
+
+def _create_scheduler(optimizer, args):
+    if args.scheduler == "cosine":
+        # Cosine should cover the POST-warmup phase only; otherwise the
+        # first half-period is wasted inside the linear warmup.
+        cos_t_max = max(args.epochs - args.lr_warmup_epochs, 1)
+        cos = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=cos_t_max)
+        if args.lr_warmup_epochs > 0:
+            warm = torch.optim.lr_scheduler.LinearLR(
+                optimizer, start_factor=1e-2, end_factor=1.0,
+                total_iters=args.lr_warmup_epochs,
+            )
+            return torch.optim.lr_scheduler.SequentialLR(
+                optimizer, schedulers=[warm, cos],
+                milestones=[args.lr_warmup_epochs],
+            )
+        return cos
+    if args.scheduler == "plateau":
+        return torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="max", factor=0.5, patience=10)
+    return None
+
+
+# ───────────────────────────────────────────────────────────────────
+# Reproducibility helpers
+# ───────────────────────────────────────────────────────────────────
+def _seed_worker(worker_id: int) -> None:
+    """DataLoader worker init: derive a deterministic seed from torch's base seed.
+
+    PyTorch sets ``base_seed = initial_seed``; numpy/random used inside a
+    worker must be re-seeded manually, otherwise each worker shares the
+    parent's RNG state at fork time and consumes it non-deterministically.
+    """
+    worker_seed = torch.initial_seed() % (2**32)
+    np.random.seed(worker_seed)
+    import random
+    random.seed(worker_seed)
+
+
+# ───────────────────────────────────────────────────────────────────
+# Main
+# ───────────────────────────────────────────────────────────────────
+def main():
+    args = _build_parser().parse_args()
+
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    torch.cuda.manual_seed_all(args.seed)
+    # cuDNN determinism: at the cost of some throughput, guarantees that two
+    # runs with the same seed produce bit-identical outputs.
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"device={device}")
+
+    output_dir = pathlib.Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    runs_dir = output_dir / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+
+    # ── Data ──
+    decim_transform = None
+    decim_segment_length = None
+    if args.decim_factor > 1:
+        decim_segment_length = (
+            args.decim_segment_length
+            if args.decim_segment_length is not None
+            else _infer_decim_chunk_length(args.data_dir, args.native_length)
+        )
+        decim_transform = AdaptiveBandpassDecimate(
+            target_length=args.native_length // args.decim_factor,
+            native_length=args.native_length,
+            chunk_length=decim_segment_length,
+        )
+        print(f"  decim transform: {decim_transform}")
+
+    train_set = YoloSignalDataset(
+        f"{args.data_dir}/train", augment=True, aug_seed=args.seed,
+        transform=decim_transform,
+    )
+    val_set = YoloSignalDataset(
+        f"{args.data_dir}/val", augment=False, transform=decim_transform,
+    )
+    test_set = YoloSignalDataset(
+        f"{args.data_dir}/test", augment=False, transform=decim_transform,
+    )
+    print(f"train={len(train_set)}  val={len(val_set)}  test={len(test_set)}")
+
+    # Deterministic shuffling: bind a seeded Generator to the train loader,
+    # and install worker_init_fn on every loader so worker-local RNGs
+    # (numpy, random) are reseeded per worker id.
+    loader_gen = torch.Generator()
+    loader_gen.manual_seed(args.seed)
+    train_loader = DataLoader(
+        train_set, batch_size=args.batch_size, shuffle=True,
+        num_workers=args.num_workers, collate_fn=yolo_collate, drop_last=True,
+        worker_init_fn=_seed_worker, generator=loader_gen,
+    )
+    val_loader = DataLoader(
+        val_set, batch_size=args.batch_size, shuffle=False,
+        num_workers=args.num_workers, collate_fn=yolo_collate,
+        worker_init_fn=_seed_worker,
+    )
+    test_loader = DataLoader(
+        test_set, batch_size=args.batch_size, shuffle=False,
+        num_workers=args.num_workers, collate_fn=yolo_collate,
+        worker_init_fn=_seed_worker,
+    )
+
+    input_length = train_set[0][0].shape[-1]
+
+    # ── Model ──
+    backbone_kwargs = (
+        {"final_stride": args.final_stride}
+        if args.backbone in _SUPPORTS_FINAL_STRIDE
+        else {}
+    )
+    budget_info = None
+    if args.param_budget is not None:
+        backbone_module, budget_info = scale_to_budget(
+            args.backbone,
+            target_params=args.param_budget,
+            tolerance=args.param_budget_tolerance,
+            extra_kwargs=backbone_kwargs,
+        )
+        print(
+            f"  param-budget: target={args.param_budget:,}  "
+            f"achieved={budget_info['params']:,}  "
+            f"knob={budget_info['knob_value']:.3g}  iters={budget_info['iters']}"
+        )
+        model = build_detector(
+            args.backbone, num_classes=NUM_CLASSES,
+            head=args.head, num_queries=args.num_queries, use_fpn=args.fcos_use_fpn,
+            backbone_instance=backbone_module,
+        ).to(device)
+    else:
+        model = build_detector(
+            args.backbone, num_classes=NUM_CLASSES,
+            head=args.head, num_queries=args.num_queries, use_fpn=args.fcos_use_fpn,
+            **backbone_kwargs,
+        ).to(device)
+    num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    # Unified "strides" view across heads — used for config logging and for
+    # head-agnostic decoder/loss wiring below.
+    if hasattr(model, "strides"):
+        strides_tuple = tuple(int(s) for s in model.strides)
+    elif hasattr(model, "stride"):
+        strides_tuple = (int(model.stride),)
+    else:
+        strides_tuple = tuple(int(s) for s in model.backbone.strides)
+    stride = strides_tuple[-1]
+    print(f"model: {args.backbone}+{args.head} detector | params={num_params:,} | strides={strides_tuple}")
+
+    # Optional classification-phase warm start — skips classifier head weights.
+    if args.init_from_classif:
+        from detseg.training_policies import load_classif_pretrain
+        info = load_classif_pretrain(model.backbone, args.init_from_classif)
+        print(
+            f"  pretrain: matched={info['matched']} skipped={info['skipped']} "
+            f"missing={info['missing']} from {args.init_from_classif}"
+        )
+
+    # MACs (pre-training so cheap)
+    try:
+        model_macs = compute_model_macs(model, (1, 1, input_length), device)
+    except Exception as e:
+        print(f"  MACs: skipped ({e})")
+        model_macs = None
+
+    # ── Loss / decode — head-specific ──
+    if args.head == "yolo":
+        loss_fn = Yolo1DLoss(
+            num_classes=NUM_CLASSES,
+            lambda_obj=args.lambda_obj,
+            lambda_cls=args.lambda_cls,
+            lambda_box=args.lambda_box,
+            pos_weight=args.pos_weight,
+        )
+
+        def compute_loss(out, targets):
+            return loss_fn(out, targets, input_length=input_length, stride=stride)
+
+        def make_decode(score_thresh):
+            return lambda out: decode_predictions(
+                out, input_length=input_length, stride=stride,
+                num_classes=NUM_CLASSES, score_thresh=score_thresh,
+            )
+    elif args.head == "fcos":
+        loss_fn = FCOS1DLoss(
+            num_classes=NUM_CLASSES, strides=strides_tuple,
+            lambda_cls=args.lambda_cls, lambda_bbox=args.lambda_bbox,
+            lambda_ctr=args.lambda_ctr,
+        )
+
+        def compute_loss(out, targets):
+            return loss_fn(out, targets, input_length=input_length)
+
+        def make_decode(score_thresh):
+            return lambda out: decode_fcos_predictions(
+                out, strides=strides_tuple, input_length=input_length,
+                num_classes=NUM_CLASSES, score_thresh=score_thresh,
+                nms_iou=args.nms_iou,
+            )
+    elif args.head == "detr":
+        loss_fn = DETR1DLoss(
+            num_classes=NUM_CLASSES,
+            lambda_cls=args.lambda_cls, lambda_l1=args.lambda_l1,
+            lambda_giou=args.lambda_giou, no_object_weight=args.no_object_weight,
+        )
+
+        def compute_loss(out, targets):
+            return loss_fn(out, targets)
+
+        def make_decode(score_thresh):
+            return lambda out: decode_detr_predictions(
+                out, input_length=input_length, num_classes=NUM_CLASSES,
+                score_thresh=score_thresh,
+            )
+    else:
+        raise ValueError(f"Unknown head {args.head!r}")
+
+    loss_fn = loss_fn.to(device)
+    decode_train = make_decode(args.score_thresh)
+    decode_permissive = make_decode(0.01)
+
+    optimizer = _create_optimizer(model, args)
+    scheduler = _create_scheduler(optimizer, args)
+
+    # ── Mixed precision ──
+    amp_enabled = bool(args.amp) and device.type == "cuda"
+    amp_dtype = torch.bfloat16 if args.amp_dtype == "bf16" else torch.float16
+    # fp16 needs dynamic loss scaling; bf16 has the same exponent range as
+    # fp32 and does not. The scaler is a no-op when disabled.
+    scaler = torch.amp.GradScaler("cuda", enabled=(amp_enabled and amp_dtype == torch.float16))
+    if amp_enabled:
+        print(f"  AMP: dtype={args.amp_dtype}  scaler={'fp16' if scaler.is_enabled() else 'off'}")
+
+    # ── W&B ──
+    if args.decim_factor > 1:
+        run_tag = (
+            f"{args.backbone}-{args.head}-D{args.decim_factor}-"
+            f"seed{args.seed}-{args.run_id}"
+        )
+    else:
+        run_tag = f"{args.backbone}-{args.head}-seed{args.seed}-{args.run_id}"
+    config = {
+        "model_name": args.backbone,
+        "model_size_params": num_params,
+        "model_macs": model_macs,
+        "dataset": args.data_dir,
+        "dataset_size": len(train_set),
+        "epochs": args.epochs,
+        "batch_size": args.batch_size,
+        "learning_rate": args.lr,
+        "optimizer": args.optimizer,
+        "seed": args.seed,
+        "patience": args.patience,
+        "task": "detection",
+        "backbone": args.backbone,
+        "head": args.head,
+        "stride": stride,
+        "strides": list(strides_tuple),
+        "input_length": input_length,
+        "decim_factor": args.decim_factor,
+        "decim_segment_length": decim_segment_length,
+        "native_length": args.native_length,
+        "num_classes": NUM_CLASSES,
+        "scheduler": args.scheduler,
+        "weight_decay": args.weight_decay,
+        "grad_clip_norm": args.grad_clip_norm,
+        "amp": bool(args.amp),
+        "amp_dtype": args.amp_dtype,
+        # YOLO-specific
+        "lambda_obj": args.lambda_obj,
+        "lambda_cls": args.lambda_cls,
+        "lambda_box": args.lambda_box,
+        # FCOS-specific
+        "lambda_bbox": args.lambda_bbox,
+        "lambda_ctr": args.lambda_ctr,
+        # DETR-specific
+        "lambda_l1": args.lambda_l1,
+        "lambda_giou": args.lambda_giou,
+        "no_object_weight": args.no_object_weight,
+        "num_queries": args.num_queries,
+        "score_thresh": args.score_thresh,
+        "nms_iou": args.nms_iou,
+        "collar_mode": args.collar_mode,
+        "final_stride": args.final_stride,
+        "param_budget": args.param_budget,
+        "param_budget_achieved": budget_info["params"] if budget_info else None,
+        "param_budget_knob_value": budget_info["knob_value"] if budget_info else None,
+    }
+
+    if args.no_wandb:
+        run = _NullRun()
+    else:
+        mode = "offline" if args.wandb_offline else "online"
+        run = wandb.init(
+            project=WANDB_PROJECT,
+            config=config,
+            group=args.backbone,
+            tags=["detection", args.head, f"seed{args.seed}"],
+            name=run_tag,
+            job_type="training",
+            mode=mode,
+        )
+        run.define_metric("epoch")
+        run.define_metric("train/*", step_metric="epoch")
+        run.define_metric("val/*", step_metric="epoch")
+        run.define_metric("val/accuracy", summary="max", goal="maximize")
+        run.define_metric("val/loss", summary="min", goal="minimize")
+
+    run.summary["model_size_params"] = num_params
+    run.summary["dataset_size"] = len(train_set)
+    run.summary["decim_factor"] = args.decim_factor
+    run.summary["decim_segment_length"] = decim_segment_length
+    run.summary["native_length"] = args.native_length
+    if model_macs is not None:
+        run.summary["model_macs"] = model_macs
+
+    # ── Training loop ──
+    best_val_acc = 0.0   # val/accuracy = val/mAP@0.5
+    best_epoch = 0
+    epochs_without_improvement = 0
+    total_start = time.time()
+    val_loss = float("nan")
+    val_map50 = 0.0
+
+    ckpt_path = output_dir / f"{run_tag}_best.pth"
+
+    print(f"\nTraining for {args.epochs} epochs...")
+    print("-" * 60)
+
+    for epoch in range(args.epochs):
+        epoch_start = time.time()
+
+        model.train()
+        run_loss = 0.0
+        run_parts: dict[str, float] = {}
+        n_batches = 0
+        for signals, targets in train_loader:
+            signals = signals.to(device)
+            optimizer.zero_grad()
+            if amp_enabled:
+                with torch.autocast(device_type="cuda", dtype=amp_dtype):
+                    out = model(signals)
+                    total, parts = compute_loss(out, targets)
+                scaler.scale(total).backward()
+                if args.grad_clip_norm > 0:
+                    # Unscale so the clip norm is computed on the true gradient
+                    # magnitudes, not the scaled ones.
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(
+                        model.parameters(), max_norm=args.grad_clip_norm,
+                    )
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                out = model(signals)
+                total, parts = compute_loss(out, targets)
+                total.backward()
+                if args.grad_clip_norm > 0:
+                    torch.nn.utils.clip_grad_norm_(
+                        model.parameters(), max_norm=args.grad_clip_norm,
+                    )
+                optimizer.step()
+            run_loss += parts["loss/total"]
+            for k, v in parts.items():
+                if not k.startswith("loss/") or k == "loss/total":
+                    continue
+                run_parts[k] = run_parts.get(k, 0.0) + float(v)
+            n_batches += 1
+
+        train_loss = run_loss / max(n_batches, 1)
+        train_parts_avg = {k: v / max(n_batches, 1) for k, v in run_parts.items()}
+
+        val_loss, val_map, _, _ = _evaluate(
+            model, val_loader, compute_loss, decode_train, device, input_length,
+        )
+        val_map30 = val_map["mAP@0.3"]
+        val_map50 = val_map["mAP@0.5"]
+        val_map70 = val_map["mAP@0.7"]
+        val_map_mean = val_map["mAP_mean"]
+
+        epoch_time = time.time() - epoch_start
+        current_lr = optimizer.param_groups[0]["lr"]
+
+        log_dict = {
+            "epoch": epoch,
+            "train/loss": train_loss,
+            "val/loss": val_loss,
+            "val/mAP@0.3": val_map30,
+            "val/mAP@0.5": val_map50,
+            "val/mAP@0.7": val_map70,
+            "val/mAP_mean": val_map_mean,
+            "val/accuracy": val_map50,  # alias for cross-task dashboards
+            "epoch_time_sec": epoch_time,
+            "learning_rate": current_lr,
+        }
+        # Map e.g. "loss/cls" -> "train/loss_cls" to honour the metric naming convention.
+        for k, v in train_parts_avg.items():
+            log_dict[f"train/loss_{k.split('/', 1)[1]}"] = v
+        run.log(log_dict)
+
+        if scheduler is not None:
+            if isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
+                scheduler.step(val_map50)
+            else:
+                scheduler.step()
+
+        if val_map50 > best_val_acc:
+            best_val_acc = val_map50
+            best_epoch = epoch
+            epochs_without_improvement = 0
+            run.summary["best_val_accuracy"] = best_val_acc
+            run.summary["best_epoch"] = best_epoch
+            torch.save(model.state_dict(), ckpt_path)
+        else:
+            epochs_without_improvement += 1
+
+        if (epoch + 1) % 5 == 0 or epoch == 0 or epoch == args.epochs - 1:
+            parts_str = " ".join(
+                f"{k.split('/', 1)[1]}={v:.3f}" for k, v in train_parts_avg.items()
+            )
+            print(
+                f"  Epoch {epoch + 1:3d}/{args.epochs} | "
+                f"train={train_loss:.4f} ({parts_str}) | "
+                f"val_loss={val_loss:.4f} | val_mAP@0.5={val_map50:.3f} | "
+                f"lr={current_lr:.2e} | {epoch_time:.1f}s"
+            )
+
+        if args.patience > 0 and epochs_without_improvement >= args.patience:
+            print(f"  Early stopping at epoch {epoch + 1}")
+            run.summary["early_stopped_epoch"] = epoch
+            break
+
+    total_time = time.time() - total_start
+    run.summary["total_training_time_sec"] = total_time
+    run.summary["final_val_accuracy"] = val_map50
+    run.summary["final_val_loss"] = val_loss
+
+    print("-" * 60)
+    print(f"  Best val mAP@0.5: {best_val_acc:.4f} (epoch {best_epoch + 1})")
+    print(f"  Total training time: {total_time:.1f}s")
+
+    # ── Post-test on best checkpoint ──
+    if ckpt_path.exists():
+        model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
+        print(f"\n  Loaded best checkpoint from {ckpt_path}")
+
+    _, test_map, test_preds, test_gts = _evaluate(
+        model, test_loader, compute_loss, decode_train, device, input_length,
+    )
+    # Re-run val at a permissive decoding threshold so the F1-optimal
+    # sweep has the full PR curve to work with.
+    val_preds_full, val_gts_full = _predictions_and_gts(
+        model, val_loader, device, input_length, decode_permissive,
+    )
+    ext = _extended_test_metrics(
+        val_preds_full, val_gts_full, test_preds, test_gts, input_length,
+        collar_mode=args.collar_mode,
+    )
+    print(
+        f"  test mAP@0.3={test_map['mAP@0.3']:.3f}  "
+        f"mAP@0.5={test_map['mAP@0.5']:.3f}  "
+        f"mAP@0.7={test_map['mAP@0.7']:.3f}  "
+        f"mAP_mean={test_map['mAP_mean']:.3f}"
+    )
+    print(
+        f"  COCO: mAP@0.75={ext['coco']['mAP@0.75']:.3f}  "
+        f"mAP@[0.5:0.95]={ext['coco']['mAP@[0.5:0.95]']:.3f}"
+    )
+    print(
+        f"  F1-optimal threshold (val)={ext['f1_operating_threshold_val']:.2f}  "
+        f"macro-F1(test)={ext['prf_test_at_best']['macro']['f1']:.3f}  "
+        f"micro-F1(test)={ext['prf_test_at_best']['micro']['f1']:.3f}"
+    )
+    print(
+        f"  collar F1: tight={ext['collar_f1']['tight']['macro']['f1']:.3f}  "
+        f"loose={ext['collar_f1']['loose']['macro']['f1']:.3f}"
+    )
+    print(f"  TIDE: {ext['tide']['counts']}")
+    print(
+        f"  TIDE DeltaAP: cls={ext['tide_dap']['DeltaAP_cls']:+.3f}  "
+        f"loc={ext['tide_dap']['DeltaAP_loc']:+.3f}  "
+        f"dup={ext['tide_dap']['DeltaAP_dup']:+.3f}  "
+        f"bg={ext['tide_dap']['DeltaAP_bg']:+.3f}  "
+        f"fn={ext['tide_dap']['DeltaAP_fn']:+.3f}"
+    )
+
+    run.summary["test/mAP@0.3"] = test_map["mAP@0.3"]
+    run.summary["test/mAP@0.5"] = test_map["mAP@0.5"]
+    run.summary["test/mAP@0.7"] = test_map["mAP@0.7"]
+    run.summary["test/mAP@0.75"] = ext["coco"]["mAP@0.75"]
+    run.summary["test/mAP@[0.5:0.95]"] = ext["coco"]["mAP@[0.5:0.95]"]
+    run.summary["test/mAP_mean"] = test_map["mAP_mean"]
+    run.summary["test/accuracy"] = test_map["mAP@0.5"]  # cross-task alias
+    # Operating-point P/R/F1
+    run.summary["test/f1_operating_threshold"] = ext["f1_operating_threshold_val"]
+    run.summary["test/macro_f1"] = ext["prf_test_at_best"]["macro"]["f1"]
+    run.summary["test/micro_f1"] = ext["prf_test_at_best"]["micro"]["f1"]
+    run.summary["test/macro_precision"] = ext["prf_test_at_best"]["macro"]["precision"]
+    run.summary["test/macro_recall"] = ext["prf_test_at_best"]["macro"]["recall"]
+    # Collar F1
+    run.summary["test/collar_f1_tight"] = ext["collar_f1"]["tight"]["macro"]["f1"]
+    run.summary["test/collar_f1_loose"] = ext["collar_f1"]["loose"]["macro"]["f1"]
+    # TIDE
+    for err_type, count in ext["tide"]["counts"].items():
+        run.summary[f"test/tide_count_{err_type}"] = count
+    for err_type in ("cls", "loc", "dup", "bg", "fn"):
+        run.summary[f"test/tide_DeltaAP_{err_type}"] = ext["tide_dap"][f"DeltaAP_{err_type}"]
+    run.summary["test/tide_mAP_all_fixed"] = ext["tide_dap"]["mAP_all_fixed"]
+
+    # Per-class AP table
+    per_class = test_map.get("per_class_AP@0.5", [])
+    rows = []
+    for cid, ap in enumerate(per_class):
+        name = CLASS_NAMES[cid] if cid < len(CLASS_NAMES) else f"class_{cid}"
+        rows.append([name, None if ap != ap else round(float(ap), 4)])  # NaN -> None
+    if not args.no_wandb:
+        run.log({"test/per_class_AP": wandb.Table(columns=["Class", "AP@0.5"], data=rows)})
+
+    # ── Efficiency metrics ──
+    # Latency is measured on CPU (single-thread, batch=1) — closest proxy
+    # for the embedded deployment target. GPU latency at batch=1 is dominated
+    # by the kernel-launch floor and does not discriminate between models.
+    model_cpu = copy.deepcopy(model).cpu()
+    model_cpu.train(False)
+    latency = measure_inference_latency(
+        model_cpu, (1, 1, input_length), torch.device("cpu"),
+        warmup=20, n_runs=200,
+    )
+    del model_cpu
+    peak_ram = measure_peak_ram(model, (1, 1, input_length), device)
+    _, size_mb = measure_model_size(model)
+
+    run.summary["inference_latency_median_ms"] = latency["median_ms"]
+    run.summary["inference_latency_p95_ms"] = latency["p95_ms"]
+    run.summary["latency_device"] = "cpu"
+    run.summary["peak_ram_mb"] = peak_ram
+    run.summary["model_size_mb"] = size_mb
+
+    print(
+        f"  latency (cpu): median={latency['median_ms']:.3f} ms  "
+        f"p95={latency['p95_ms']:.3f} ms  |  "
+        f"peak_ram={peak_ram:.1f} MB  |  size={size_mb:.2f} MB"
+    )
+
+    # ── JSON result for offline aggregation ──
+    result = {
+        "run_tag": run_tag,
+        "backbone": args.backbone,
+        "head": args.head,
+        "param_budget": args.param_budget,
+        "param_budget_achieved": budget_info["params"] if budget_info else None,
+        "seed": args.seed,
+        "params": num_params,
+        "macs": model_macs,
+        "size_mb": round(size_mb, 3),
+        "peak_ram_mb": round(peak_ram, 3),
+        "latency_median_ms": round(latency["median_ms"], 4),
+        "latency_p95_ms": round(latency["p95_ms"], 4),
+        "latency_device": "cpu",
+        "input_length": int(input_length),
+        "decim_factor": int(args.decim_factor),
+        "decim_segment_length": (
+            int(decim_segment_length) if decim_segment_length is not None else None
+        ),
+        "native_length": int(args.native_length),
+        "best_val_accuracy": round(best_val_acc, 4),
+        "best_epoch": best_epoch,
+        "final_val_accuracy": round(val_map50, 4),
+        "final_val_loss": round(val_loss, 4),
+        "total_training_time_sec": round(total_time, 2),
+        "test_mAP@0.3": round(test_map["mAP@0.3"], 4),
+        "test_mAP@0.5": round(test_map["mAP@0.5"], 4),
+        "test_mAP@0.7": round(test_map["mAP@0.7"], 4),
+        "test_mAP_mean": round(test_map["mAP_mean"], 4),
+        "test_mAP@0.75": round(ext["coco"]["mAP@0.75"], 4),
+        "test_mAP@[0.5:0.95]": round(ext["coco"]["mAP@[0.5:0.95]"], 4),
+        "test_mAP_per_iou": {str(k): round(v, 4) for k, v in ext["coco"]["mAP_per_iou"].items()},
+        "per_class_AP@0.5": [None if ap != ap else round(float(ap), 4) for ap in per_class],
+        "test_f1_operating_threshold": round(ext["f1_operating_threshold_val"], 3),
+        "test_macro_f1": round(ext["prf_test_at_best"]["macro"]["f1"], 4),
+        "test_micro_f1": round(ext["prf_test_at_best"]["micro"]["f1"], 4),
+        "test_per_class_prf": [
+            {k: round(pc[k], 4) if isinstance(pc[k], float) else pc[k] for k in pc}
+            for pc in ext["prf_test_at_best"]["per_class"]
+        ],
+        "test_collar_f1": {
+            "tight": {
+                "collar": ext["collar_f1"]["tight"]["collar"],
+                "macro_f1": round(ext["collar_f1"]["tight"]["macro"]["f1"], 4),
+                "micro_f1": round(ext["collar_f1"]["tight"]["micro"]["f1"], 4),
+            },
+            "loose": {
+                "collar": ext["collar_f1"]["loose"]["collar"],
+                "macro_f1": round(ext["collar_f1"]["loose"]["macro"]["f1"], 4),
+                "micro_f1": round(ext["collar_f1"]["loose"]["micro"]["f1"], 4),
+            },
+        },
+        "test_tide": ext["tide"],
+        "test_tide_dap": {k: round(v, 4) for k, v in ext["tide_dap"].items()},
+        "test_scale_metrics": ext["scale"],
+        "test_pr_curves": ext["pr_curves"],
+        "test_confusion_at_f1": ext["confusion"],
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+    }
+    json_path = runs_dir / f"{run_tag}.json"
+    with open(json_path, "w") as f:
+        json.dump(result, f, indent=2)
+    print(f"\n  Result saved to {json_path}")
+
+    if not args.no_wandb:
+        run.finish()
+
+
+class _NullRun:
+    """Minimal stub mimicking the subset of wandb.Run we use (for --no-wandb)."""
+
+    def __init__(self):
+        self.summary = {}
+
+    def define_metric(self, *a, **kw):
+        pass
+
+    def log(self, *a, **kw):
+        pass
+
+    def finish(self):
+        pass
+
+
+if __name__ == "__main__":
+    main()
