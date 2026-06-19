@@ -1,5 +1,10 @@
 # Implementation Plan — 1D Detection & Segmentation Benchmark
 
+> Historical note: this implementation plan predates the current Codex
+> instruction layout. References to `.claude/rules/*` are retained as migration
+> history; current conventions live in `AGENTS.md` and `.agents/skills/`.
+
+
 > Roadmap pour entraîner et comparer les **8 architectures** de
 > `detection_segmentation.md` sur le dataset YOLO 1D produit par
 > `generate_yolo_dataset.py`. L'objectif est double :
@@ -15,9 +20,15 @@
 
 ## 0. État des lieux : ce qui existe déjà
 
+> Note audit dataset, 2026-05-06 : `P1/yolo_dataset/` est maintenant un
+> artefact legacy lisible mais non canonique. Pour les nouveaux runs
+> single-segment, préférer `P1/yolo_dataset_v3/`. Voir `DATASET_STATUS.md` pour
+> les statuts de confiance et les règles de reporting.
+
 | Composant | Source | Réutilisable tel quel ? |
 |---|---|---|
-| Dataset 1D YOLO (train/val/test, labels intervalles) | `P1/yolo_dataset/` | Oui. Produit par `generate_yolo_dataset.py`. |
+| Dataset 1D YOLO (train/val/test, labels intervalles) | `P1/yolo_dataset_v3/` | Oui, source single-segment recommandée. Produit par `generate_yolo_dataset.py` avec métadonnées et audit tracking. |
+| Dataset 1D YOLO historique | `P1/yolo_dataset/` | Legacy seulement. Lisible, mais counts YAML obsolètes et provenance incomplète. |
 | Profilage modèle (params, MACs, latency, RAM, size) | `P0/training_utils.py` → `compute_model_macs`, `measure_inference_latency`, `measure_peak_ram`, `measure_model_size` | Oui. Agnostique de la tâche. |
 | Boucle d'entraînement + W&B | `P0/training_utils.py` → `run_training_loop`, `run_post_testing` | Partiellement. Conçue pour classification — à adapter : loss custom, métriques détection, pas de confusion matrix directe. |
 | Optimiser/Scheduler factory + CLI commun | `P0/training_utils.py` → `create_optimizer`, `create_scheduler`, `add_common_training_args` | Oui. Réutilisable directement. |
@@ -228,7 +239,7 @@ Entry point CLI :
 ```bash
 python -m detseg.train_detection \
     --backbone fcn1d \
-    --data-dir yolo_dataset \
+    --data-dir yolo_dataset_v3 \
     --epochs 100 \
     --batch-size 32 \
     --lr 1e-3 \

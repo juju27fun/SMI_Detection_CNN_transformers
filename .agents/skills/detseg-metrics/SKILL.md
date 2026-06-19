@@ -83,7 +83,7 @@ Required config keys:
 - `task`, `input_length`, `num_classes`
 - `scheduler`, `weight_decay`
 
-Detection config adds backbone/head and detector thresholds. Segmentation config adds Dice/T-MSE weights and architecture depth/width when relevant.
+Detection config adds backbone/head, detector thresholds, and parameter-budget fields when relevant. Segmentation config adds Dice/T-MSE weights, architecture depth/width when relevant, `macs_mode`, and parameter-budget fields when relevant.
 
 ## Ranking
 

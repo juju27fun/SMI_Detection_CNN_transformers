@@ -138,7 +138,7 @@ Une fois ce dataset produit :
 
 1. **Architecture** : détecteur 1D custom (Conv1D backbone + tête d'ancrage 1D) ou bien convertir chaque signal en spectrogramme 2D (STFT) et utiliser un YOLOv8-nano standard.
 2. **Loss** : BCE objectness + CE classification + IoU 1D sur les intervalles. Pas besoin de focal loss car le balancing a déjà égalisé les classes.
-3. **Évaluation OOD** : sur `test/`, mesurer l'AUROC `noise_ood/auroc_msp` et `noise_ood/auroc_energy` en traitant les signaux `noise_*` comme OOD et les signaux particules comme ID. Les conventions sont définies dans `.claude/rules/metrics-conventions.md`.
+3. **Évaluation OOD** : sur `test/`, mesurer l'AUROC `noise_ood/auroc_msp` et `noise_ood/auroc_energy` en traitant les signaux `noise_*` comme OOD et les signaux particules comme ID. Les conventions courantes sont définies dans `AGENTS.md` et `.agents/skills/detseg-metrics/SKILL.md`.
 4. **Déséquilibre résiduel** : si après entraînement le 2 um garde un rappel médiocre, envisager de combiner au class-weighting (weights inversement proportionnels à la fréquence *originale*, avant augmentation).
 5. **Sanity check** : entraîner 1 epoch, vérifier que la loss décroît de façon homogène sur les 3 classes (via les logs par classe).
 

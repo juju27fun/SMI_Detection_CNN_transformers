@@ -1,4 +1,4 @@
-"""Unit tests for the event detectors in ``generate_yolo_dataset.py``.
+"""Unit tests for the event detectors in ``detseg.data.event_detection``.
 
 The dataset ground truth is produced entirely by ``detect_events_v1`` and
 ``detect_events_v2``. Without a test suite, any refactor that silently
@@ -22,13 +22,11 @@ import sys
 
 import numpy as np
 
-# Make the P1 project root importable so we can load generate_yolo_dataset.py
-# (it lives at the repo root, not inside the ``detseg`` package).
-_P1_ROOT = pathlib.Path(__file__).resolve().parents[2]
-if str(_P1_ROOT) not in sys.path:
-    sys.path.insert(0, str(_P1_ROOT))
+P1_ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(P1_ROOT) not in sys.path:
+    sys.path.insert(0, str(P1_ROOT))
 
-from generate_yolo_dataset import (  # noqa: E402
+from detseg.data.event_detection import (
     _extract_boundary,
     detect_events_v1,
     detect_events_v2,

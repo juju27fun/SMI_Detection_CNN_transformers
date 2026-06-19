@@ -1,13 +1,14 @@
 """Dense 1D segmentation training entry point.
 
-Trains one of the 4 segmenters (PhaseNet, ECG-DelNet, ED-TCN, MS-TCN++)
-on `yolo_dataset/` via the `SegmentationDataset` wrapper. Logs per-epoch
+Trains one segmenter from the zoo (PhaseNet, ECG-DelNet, ED-TCN, MS-TCN++,
+PatchTST, or Swin-1D)
+on `yolo_dataset_v3/` via the `SegmentationDataset` wrapper. Logs per-epoch
 metrics, saves the best checkpoint by `val/mIoU`, and runs a post-test
 pass that reports both dense-segmentation metrics (mIoU, Dice, pixel
 accuracy, boundary F1) AND the cross-task unified mAP obtained by
 converting predicted masks to intervals.
 
-W&B metric names follow `.claude/rules/metrics-conventions.md`:
+W&B metric names follow `AGENTS.md` and `.agents/skills/detseg-metrics/SKILL.md`:
   - Per-epoch: epoch, train/loss, val/loss, val/mIoU, val/accuracy (=mIoU),
                epoch_time_sec, learning_rate
   - Summary:   best_val_accuracy (=best val/mIoU), best_epoch,
@@ -28,7 +29,6 @@ import argparse
 import copy
 import json
 import pathlib
-import sys
 import time
 from datetime import datetime
 
@@ -38,26 +38,30 @@ import wandb
 from torch.utils.data import DataLoader
 
 from detseg.data import SegmentationDataset
+from detseg.preflight_data_gate import enforce_pretraining_gate
 from detseg.losses import SegLoss
 from detseg.metrics import compute_map1d, compute_seg_metrics, mask_to_intervals
-from detseg.models import build_segmenter
-
-# Make P0 utilities importable for MACs / latency / RAM / size profiling.
-_P0 = pathlib.Path(__file__).resolve().parents[2] / "P0"
-if str(_P0) not in sys.path:
-    sys.path.insert(0, str(_P0))
-
-from training_utils import (  # noqa: E402
-    compute_model_macs,
-    measure_inference_latency,
-    measure_model_size,
-    measure_peak_ram,
+from detseg.models import build_segmenter, scale_segmenter_to_budget
+from detseg.training_common import (
+    NullRun,
+    WANDB_PROJECT,
+    load_dataset_class_names,
+    load_p0_profilers,
+    make_optimizer,
+    make_scheduler,
+    optimizer_config_from_args,
+    scheduler_config_from_args,
 )
+
+_PROFILERS = load_p0_profilers()
+compute_model_macs = _PROFILERS["compute_model_macs"]
+measure_inference_latency = _PROFILERS["measure_inference_latency"]
+measure_model_size = _PROFILERS["measure_model_size"]
+measure_peak_ram = _PROFILERS["measure_peak_ram"]
 
 CLASS_NAMES = ["background", "2um", "4um", "10um"]
 NUM_CLASSES = 4
 NUM_PARTICLE_CLASSES = 3  # for cross-task mAP (bg is dropped)
-WANDB_PROJECT = "Detection_benchmark"
 
 
 # ───────────────────────────────────────────────────────────────────
@@ -107,18 +111,38 @@ def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="1D segmentation training.")
     # Model
     p.add_argument("--model", type=str, default="phasenet",
-                   choices=["phasenet", "ecg_delnet", "ed_tcn", "ms_tcn"])
+                   choices=[
+                       "phasenet", "ecg_delnet", "ed_tcn", "ms_tcn",
+                       "patchtst", "swin1d", "swin",
+                   ])
     p.add_argument("--seg-depth", type=int, default=4,
                    help="ECG-DelNet encoder depth (2-5).")
     p.add_argument("--seg-width", type=int, default=16,
                    help="ECG-DelNet base width (doubled per stage).")
+    p.add_argument("--param-budget", type=int, default=None,
+                   help="Target trainable-parameter count. When set, scalable "
+                        "segmenters are resized for matched-capacity comparisons.")
+    p.add_argument("--param-budget-tolerance", type=float, default=0.2,
+                   help="Acceptable relative deviation around --param-budget.")
     # Data
-    p.add_argument("--data-dir", type=str, default="yolo_dataset")
+    p.add_argument("--data-dir", type=str, default="yolo_dataset_v3")
     p.add_argument("--num-workers", type=int, default=2)
+    p.add_argument("--data-audit", choices=["off", "warn", "strict"], default="warn",
+                   help="Run the non-destructive pre-training data gate. "
+                        "Default warn surfaces issues; strict fails before training.")
+    p.add_argument("--data-audit-max-long-samples", type=int, default=64,
+                   help="Maximum long-sequence samples per split audited by the "
+                        "training preflight gate. Use 0 for a full long audit.")
     # Training
     p.add_argument("--epochs", type=int, default=50)
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--lr", type=float, default=2e-3)
+    p.add_argument("--lr-cnn", type=float, default=None,
+                   help="Per-family LR for CNN/decoder parameters. Defaults to --lr.")
+    p.add_argument("--lr-transformer", type=float, default=None,
+                   help="Per-family LR for transformer parameters. Defaults to --lr / 20.")
+    p.add_argument("--lr-warmup-epochs", type=int, default=0,
+                   help="Linear warmup over the first N epochs before cosine.")
     p.add_argument("--weight-decay", type=float, default=1e-4)
     p.add_argument("--optimizer", choices=["adam", "adamw", "sgd"], default="adamw")
     p.add_argument("--momentum", type=float, default=0.9)
@@ -130,6 +154,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tmse-weight", type=float, default=0.15,
                    help="T-MSE weight (MS-TCN++ only).")
     p.add_argument("--tmse-threshold", type=float, default=4.0)
+    p.add_argument("--macs-mode", choices=["auto", "off"], default="auto",
+                   help="Compute model MACs before training. Use off for very "
+                        "slow transformer/long-sequence smoke runs.")
+    p.add_argument("--skip-macs", action="store_true",
+                   help="Alias for --macs-mode off.")
     # Post-processing (mask → intervals) for cross-task mAP
     p.add_argument("--min-interval-length", type=int, default=50,
                    help="Drop mask runs shorter than this many samples.")
@@ -147,38 +176,54 @@ def _build_parser() -> argparse.ArgumentParser:
 # Factories
 # ───────────────────────────────────────────────────────────────────
 def _create_optimizer(model, args):
-    if args.optimizer == "adam":
-        return torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    if args.optimizer == "adamw":
-        return torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    if args.optimizer == "sgd":
-        return torch.optim.SGD(
-            model.parameters(), lr=args.lr, weight_decay=args.weight_decay,
-            momentum=args.momentum,
-        )
-    raise ValueError(f"Unknown optimizer {args.optimizer!r}")
+    return make_optimizer(model, optimizer_config_from_args(args))
 
 
 def _create_scheduler(optimizer, args):
-    if args.scheduler == "cosine":
-        return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
-    if args.scheduler == "plateau":
-        return torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="max", factor=0.5, patience=10)
-    return None
+    return make_scheduler(optimizer, scheduler_config_from_args(args))
 
 
-def _build_segmenter_from_args(args) -> torch.nn.Module:
+def _segmenter_kwargs_from_args(args) -> dict:
     kwargs = {}
     if args.model == "ecg_delnet":
         kwargs = {"depth": args.seg_depth, "base_width": args.seg_width}
-    return build_segmenter(args.model, num_classes=NUM_CLASSES, **kwargs)
+    return kwargs
+
+
+def _build_segmenter_from_args(args) -> tuple[torch.nn.Module, dict | None]:
+    kwargs = _segmenter_kwargs_from_args(args)
+    if args.param_budget is None:
+        return build_segmenter(args.model, num_classes=NUM_CLASSES, **kwargs), None
+    model, budget_info = scale_segmenter_to_budget(
+        args.model,
+        target_params=args.param_budget,
+        tolerance=args.param_budget_tolerance,
+        extra_kwargs={"num_classes": NUM_CLASSES, **kwargs},
+    )
+    return model, budget_info
 
 
 # ───────────────────────────────────────────────────────────────────
 # Main
 # ───────────────────────────────────────────────────────────────────
 def main():
+    global CLASS_NAMES, NUM_CLASSES, NUM_PARTICLE_CLASSES
+
     args = _build_parser().parse_args()
+    particle_class_names = load_dataset_class_names(args.data_dir, CLASS_NAMES[1:])
+    CLASS_NAMES = ["background", *particle_class_names]
+    NUM_CLASSES = len(CLASS_NAMES)
+    NUM_PARTICLE_CLASSES = len(particle_class_names)
+
+    max_long_samples = (
+        None if args.data_audit_max_long_samples == 0
+        else args.data_audit_max_long_samples
+    )
+    enforce_pretraining_gate(
+        data_dir=args.data_dir,
+        mode=args.data_audit,
+        max_long_samples_per_split=max_long_samples,
+    )
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -198,6 +243,7 @@ def main():
     val_set = SegmentationDataset(f"{args.data_dir}/val", augment=False)
     test_set = SegmentationDataset(f"{args.data_dir}/test", augment=False)
     print(f"train={len(train_set)}  val={len(val_set)}  test={len(test_set)}")
+    print(f"classes={NUM_CLASSES}: {CLASS_NAMES}")
 
     train_loader = DataLoader(
         train_set, batch_size=args.batch_size, shuffle=True,
@@ -215,21 +261,40 @@ def main():
     input_length = train_set[0][0].shape[-1]
 
     # ── Model ──
-    model = _build_segmenter_from_args(args).to(device)
+    model, budget_info = _build_segmenter_from_args(args)
+    model = model.to(device)
     num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"model: {args.model} segmenter | params={num_params:,}")
+    if budget_info is not None:
+        print(
+            f"  param-budget: target={args.param_budget:,}  "
+            f"achieved={budget_info['params']:,}  "
+            f"knob={budget_info['knob_name']}={budget_info['knob_value']:.3g}  "
+            f"converged={budget_info['converged']}"
+        )
 
     # MACs (pre-training so cheap). MS-TCN returns a list in training mode, so
     # we temporarily flip to eval mode to get a single tensor for thop.
-    try:
-        was_training = model.training
-        model.train(False)
-        model_macs = compute_model_macs(model, (1, 1, input_length), device)
-        if was_training:
-            model.train(True)
-    except Exception as e:
-        print(f"  MACs: skipped ({e})")
+    auto_skip_macs = (
+        args.macs_mode == "auto"
+        and args.model in {"patchtst", "swin1d", "swin"}
+        and input_length >= 8192
+    )
+    if args.skip_macs or args.macs_mode == "off" or auto_skip_macs:
         model_macs = None
+        reason = "transformer long-sequence auto-skip" if auto_skip_macs else "--macs-mode off"
+        print(f"  MACs: skipped ({reason})")
+    else:
+        was_training = model.training
+        try:
+            model.train(False)
+            model_macs = compute_model_macs(model, (1, 1, input_length), device)
+        except Exception as e:
+            print(f"  MACs: skipped ({e})")
+            model_macs = None
+        finally:
+            if was_training:
+                model.train(True)
 
     # ── Loss / optim / sched ──
     loss_fn = SegLoss(
@@ -252,6 +317,9 @@ def main():
         "epochs": args.epochs,
         "batch_size": args.batch_size,
         "learning_rate": args.lr,
+        "lr_cnn": args.lr_cnn,
+        "lr_transformer": args.lr_transformer,
+        "lr_warmup_epochs": args.lr_warmup_epochs,
         "optimizer": args.optimizer,
         "seed": args.seed,
         "patience": args.patience,
@@ -266,10 +334,20 @@ def main():
         "seg_depth": args.seg_depth,
         "seg_width": args.seg_width,
         "min_interval_length": args.min_interval_length,
+        "param_budget": args.param_budget,
+        "param_budget_tolerance": args.param_budget_tolerance,
+        "macs_mode": "off" if args.skip_macs else args.macs_mode,
     }
+    if budget_info is not None:
+        config.update({
+            "budget_params_actual": budget_info["params"],
+            "budget_knob": budget_info["knob_name"],
+            "budget_knob_value": budget_info["knob_value"],
+            "budget_converged": budget_info["converged"],
+        })
 
     if args.no_wandb:
-        run = _NullRun()
+        run = NullRun()
     else:
         mode = "offline" if args.wandb_offline else "online"
         run = wandb.init(
@@ -489,9 +567,21 @@ def main():
         "run_tag": run_tag,
         "model": args.model,
         "task": "segmentation",
+        "num_classes": NUM_CLASSES,
+        "class_names": CLASS_NAMES,
+        "particle_class_names": particle_class_names,
         "seed": args.seed,
+        "seg_depth": args.seg_depth,
+        "seg_width": args.seg_width,
+        "macs_mode": "off" if args.skip_macs else args.macs_mode,
         "params": num_params,
         "macs": model_macs,
+        "param_budget": args.param_budget,
+        "param_budget_tolerance": args.param_budget_tolerance,
+        "budget_params_actual": None if budget_info is None else budget_info["params"],
+        "budget_knob": None if budget_info is None else budget_info["knob_name"],
+        "budget_knob_value": None if budget_info is None else budget_info["knob_value"],
+        "budget_converged": None if budget_info is None else budget_info["converged"],
         "size_mb": round(size_mb, 3),
         "peak_ram_mb": round(peak_ram, 3),
         "latency_median_ms": round(latency["median_ms"], 4),
@@ -521,22 +611,6 @@ def main():
 
     if not args.no_wandb:
         run.finish()
-
-
-class _NullRun:
-    """Minimal stub mimicking the subset of wandb.Run we use (for --no-wandb)."""
-
-    def __init__(self):
-        self.summary = {}
-
-    def define_metric(self, *a, **kw):
-        pass
-
-    def log(self, *a, **kw):
-        pass
-
-    def finish(self):
-        pass
 
 
 if __name__ == "__main__":

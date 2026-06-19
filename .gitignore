@@ -8,22 +8,84 @@ __pycache__/
 .venv/
 venv/
 env/
+.venv_anki_gen/
 
-# Training artefacts and experiment tracking
-wandb/
-logs/
-detseg_output*/
+# Model checkpoints and heavy numeric arrays
 *_best.pth
 *.ckpt
 *.pt
-
-# Generated datasets and heavy numeric arrays
-yolo_dataset*/
 *.npy
 *.npz
 
-# Local/generated visual outputs
+# Generated canonical artifact folders
+data/yolo/**
+outputs/detection/**
+outputs/segmentation/**
+outputs/decimation/**
+outputs/gradcam/**
+outputs/wandb/**
+outputs/logs/**
+
+# Local/generated visual and audit outputs
 visualizations/
+audit_reports/
+outputs/audits/**
+outputs/figures/visualizations/**
+
+# Local Anki revision deck and generator artefacts
+anki_*.csv
+anki_*.apkg
+*.apkg
+
+# Root compatibility aliases (see docs/COMPATIBILITY_ALIASES.md)
+DATASET_STATUS.md
+DECIMATION_RERUN_POLICY.md
+DETECTION_DESIGN.md
+IMPLEMENTATION_PLAN.md
+Support_Functions.py
+TAB_1_Signal_Analysis.py
+YOLO_DATASET.md
+audit_reports
+compare_v2_v3.py
+create_anki_apkg.py
+create_anki_revision_csv.py
+detseg_output_Particles2SNR_F_c1_3class
+detseg_output_Particles2SNR_F_c1_4class_lim10
+detseg_output_Particles2SNR_F_c1_4class_lim10_segmentation
+detseg_output_combined
+detseg_output_decim_long
+detseg_output_decim_long_zoo4_stage
+detseg_output_gradcam_color_eval
+detseg_output_gradcam_colorbar_eval
+detseg_output_long_eval
+detseg_output_particles2SNR_c1_4class_lim10
+detseg_output_particles2SNR_c1_detection_gpu
+detseg_output_particles2SNR_c1_segmentation_gpu
+detseg_output_particles2SNR_c1_segmentation_transformers_budget1m
+detseg_output_phase3
+detseg_output_phase4_v0
+detseg_output_phase4_v3
+detseg_output_seg
+detseg_output_wave8_postbandpass_50ep
+detseg_output_wave8_postbandpass_probe
+enrich_dataset_v2_fixed2.py
+generate_long_sequence_dataset.py
+generate_yolo_dataset.py
+logs
+visualizations
+visualize_boundaries.py
+visualize_predictions.py
+wandb
+yolo_dataset
+yolo_dataset_Particles2SNR_F_c1_4class_lim10_trainval
+yolo_dataset_long
+yolo_dataset_long_wave4
+yolo_dataset_long_wave4_audited
+yolo_dataset_long_wave8_postbandpass
+yolo_dataset_long_wave8_postbandpass_audited
+yolo_dataset_particles2SNR_c1_4class_lim10_trainval
+yolo_dataset_v3
+yolo_dataset_v3_source_named
 
 # OS/editor noise
 .DS_Store

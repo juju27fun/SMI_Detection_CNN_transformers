@@ -28,19 +28,11 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# ── Import detectors from generate_yolo_dataset.py ──────────────────────────
-# The script must be run from the P1 root or with P1 in PYTHONPATH
-_p1_root = pathlib.Path(__file__).parent.resolve()
-sys.path.insert(0, str(_p1_root))
+P1_ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(P1_ROOT) not in sys.path:
+    sys.path.insert(0, str(P1_ROOT))
 
-try:
-    from generate_yolo_dataset import detect_events_v2, detect_events_v3
-except ImportError as exc:
-    sys.exit(
-        f"ERROR: cannot import detect_events_v2/v3 from generate_yolo_dataset.py.\n"
-        f"  Run from the P1 root or make sure generate_yolo_dataset.py is present.\n"
-        f"  Details: {exc}"
-    )
+from detseg.data.event_detection import detect_events_v2, detect_events_v3
 
 # ── Import publication helpers from detseg.plotting ─────────────────────────
 try:

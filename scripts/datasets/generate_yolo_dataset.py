@@ -15,584 +15,24 @@ Output: YOLO-formatted dataset with signals/ and labels/ directories.
 import argparse
 import csv
 import os
+import pathlib
+import sys
 import numpy as np
-from scipy.signal import butter, filtfilt, hilbert, find_peaks, peak_widths, spectrogram
-from scipy.ndimage import uniform_filter1d
-from scipy.optimize import curve_fit
+from scipy.signal import hilbert
 from sklearn.model_selection import train_test_split
 import yaml
 
-
-# ── Signal processing (from Support_Functions.py) ───────────────────────────
-
-def FFT_calc(datos, samplefreq):
-    datos = np.asarray(datos, dtype=np.float64)
-    fft_result = np.fft.rfft(datos)
-    freq_fft = np.fft.rfftfreq(len(datos), 1 / samplefreq)
-    amplitude = np.abs(fft_result)
-    return amplitude, freq_fft
-
-
-def butter_bandpass_filter(data, lowcut, highcut, order, fs):
-    nyquist = 0.5 * fs
-    low = lowcut / nyquist
-    high = highcut / nyquist
-    b, a = butter(order, [low, high], btype="band", analog=False)
-    return filtfilt(b, a, data)
-
-
-def gaussian(x, amplitude, mean, stddev):
-    return amplitude * np.exp(-((x - mean) ** 2) / (2 * stddev**2))
-
-
-# ── Event detection ─────────────────────────────────────────────────────────
-
-def detect_events_v1(signal, fs=2_000_000, filter_order=4,
-                  low_freq=7000, high_freq=80000,
-                  narrow_bw=7000, threshold_frac=0.30,
-                  peak_ratio=1.5,
-                  gaussian_stddev_divisor=10.0,
-                  gaussian_maxfev=10000):
-    """
-    Detect particle event boundaries in a 1D signal.
-
-    Pipeline (adapted from TAB_1_Signal_Analysis.py):
-      1. Broadband bandpass → FFT → find Doppler peak
-      2. Narrow bandpass around Doppler peak (±narrow_bw)
-      3. Hilbert envelope of narrow-filtered signal
-      4. Gaussian fit → boundary at threshold_frac of amplitude
-
-    Returns:
-        events: list of (left_idx, right_idx) tuples
-        reason: rejection reason string (empty if accepted)
-        doublet_fit_failed: True if secondary Gaussian fit failed
-    """
-    N = len(signal)
-    nyquist = fs / 2
-
-    # Step 1: Remove DC offset + broadband bandpass
-    sig = signal - np.mean(signal)
-    try:
-        filtered = butter_bandpass_filter(sig, low_freq, high_freq, filter_order, fs)
-    except Exception:
-        return [], "broadband_filter_failed", False
-    filtered = filtered - np.mean(filtered)
-
-    # Step 2: FFT → Doppler peak frequency
-    amp_fft, freq_fft = FFT_calc(filtered, fs)
-    amp_fft[0] = 0  # ignore DC
-    doppler_freq = freq_fft[np.argmax(amp_fft)]
-
-    if doppler_freq < low_freq or doppler_freq > high_freq:
-        return [], "doppler_outside_band", False
-
-    # Step 3: Narrow bandpass around Doppler peak (±narrow_bw)
-    narrow_low = max(doppler_freq - narrow_bw, 1.0)
-    narrow_high = min(doppler_freq + narrow_bw, nyquist - 1000)
-    if narrow_low >= narrow_high:
-        return [], "narrow_band_invalid", False
-    try:
-        narrow_filtered = butter_bandpass_filter(
-            filtered, narrow_low, narrow_high, filter_order, fs)
-    except Exception:
-        return [], "narrow_bandpass_failed", False
-
-    # Step 4: Hilbert envelope of narrow-filtered signal
-    envelope = np.abs(hilbert(narrow_filtered))
-
-    # Step 5: Gaussian fit
-    x_data = np.arange(N, dtype=np.float64)
-    peak_sample = int(np.argmax(envelope))
-    initial_guess = [np.max(envelope), float(peak_sample),
-                     float(N) / gaussian_stddev_divisor]
-
-    try:
-        popt, _ = curve_fit(gaussian, x_data, envelope,
-                            p0=initial_guess, maxfev=gaussian_maxfev)
-        amplitude, mean, stddev = popt
-    except Exception:
-        return [], "gaussian_fit_failed", False
-
-    if amplitude <= 0 or stddev == 0:
-        return [], "invalid_gaussian_params", False
-
-    # Quality: Gaussian peak must be clearly above edge values (relative check)
-    y_curve = gaussian(x_data, amplitude, mean, stddev)
-    peak_val = np.max(y_curve)
-    edge_val = max(y_curve[0], y_curve[-1])
-    if edge_val > 0 and peak_val / edge_val < peak_ratio:
-        return [], "peak_not_localized", False
-    # Also reject if Gaussian stddev implies no localized event
-    if abs(stddev) > 0.25 * N:
-        return [], "gaussian_too_broad", False
-
-    # Step 6: Boundary at threshold_frac of amplitude
-    events, reason = _extract_boundary(y_curve, amplitude, threshold_frac, N)
-    if not events:
-        return [], reason, False
-
-    # Doublet detection: check residual for a second peak
-    left, right = events[0]
-    residual = envelope - y_curve
-    residual = np.clip(residual, 0, None)
-
-    # Mask out the primary event region ±5%
-    margin = int(0.05 * N)
-    mask_lo = max(0, left - margin)
-    mask_hi = min(N, right + margin)
-    residual_masked = residual.copy()
-    residual_masked[mask_lo:mask_hi] = 0
-
-    # Noise-floor estimate from envelope outside the primary event — used
-    # to reject spurious second peaks in low-SNR signals.
-    outside_idx = np.r_[0:mask_lo, mask_hi:N]
-    noise_floor = (float(np.median(envelope[outside_idx]))
-                   if outside_idx.size else float(np.median(envelope)))
-    residual_peak = float(np.max(residual_masked))
-
-    doublet_fit_failed = False
-    # A second event is accepted only if the residual peak is both (a) at
-    # least 30% of the primary amplitude AND (b) at least 3x the envelope
-    # noise floor outside the primary event.
-    if (residual_peak > 0.3 * amplitude
-            and residual_peak > 3.0 * noise_floor):
-        try:
-            peak2 = int(np.argmax(residual_masked))
-            initial2 = [float(np.max(residual_masked)), float(peak2), abs(stddev)]
-            popt2, _ = curve_fit(gaussian, x_data, residual_masked,
-                                 p0=initial2, maxfev=5000)
-            amp2, mean2, std2 = popt2
-            if amp2 > 0.2 * amplitude and abs(std2) > 1:
-                y_curve2 = gaussian(x_data, amp2, mean2, std2)
-                ev2, _ = _extract_boundary(y_curve2, amp2, threshold_frac, N)
-                if ev2:
-                    events.extend(ev2)
-        except Exception:
-            doublet_fit_failed = True
-
-    return events, "", doublet_fit_failed
-
-
-def _extract_boundary(y_curve, amplitude, threshold_frac, N):
-    """Walk left/right from peak to find event boundaries.
-
-    For a Gaussian envelope ``g(n) = A * exp(-((n-mu)^2) / (2*sigma^2))``, the
-    boundary at fraction ``alpha = threshold_frac`` of the amplitude gives a
-    half-width ``d = sigma * sqrt(-2 * ln(alpha))``; the extracted window is
-    ``2*d``. Useful reference points:
-
-      - ``alpha = 0.500`` ↔ FWHM (full-width at half-maximum, ≈2.355·sigma)
-      - ``alpha = 0.300`` ↔ ≈3.102·sigma (~88 % of the Gaussian energy)
-      - ``alpha = 0.135`` ↔ ±2·sigma   (~95 % of the Gaussian energy)
-      - ``alpha = 0.0067`` ↔ ±3·sigma  (~99.7 % of the Gaussian energy)
-
-    The project default ``threshold_frac=0.30`` is chosen to keep most of
-    the true event energy inside the label while leaving a comfortable
-    margin above realistic noise-floor fluctuations (empirically ≈3-5 ×
-    envelope std on the current data).
-    """
-    threshold = threshold_frac * amplitude
-    peak_idx = int(np.argmax(y_curve))
-
-    left_idx = peak_idx
-    while left_idx > 0 and y_curve[left_idx] >= threshold:
-        left_idx -= 1
-
-    right_idx = peak_idx
-    while right_idx < N - 1 and y_curve[right_idx] >= threshold:
-        right_idx += 1
-
-    width_frac = (right_idx - left_idx) / N
-    if width_frac < 0.01:
-        return [], "width_too_small"
-    if width_frac > 0.50:
-        return [], "width_too_large"
-    edge_margin = 0.02 * N
-    if left_idx < edge_margin and right_idx > N - edge_margin:
-        return [], "event_spans_full_signal"
-
-    return [(left_idx, right_idx)], ""
-
-
-def detect_events_v2(signal, fs=2_000_000, filter_order=4,
-                     low_freq=7000, high_freq=80000,
-                     narrow_bw=7000, threshold_frac=0.30,
-                     smooth_window=200, min_height_frac=0.15,
-                     min_prominence_frac=0.15, min_distance=800,
-                     min_peak_width=50, local_snr_min=5.0,
-                     max_events=5, tracking_ratio_min=1.5):
-    """
-    Detect particle event boundaries in a 1D signal (multi-event capable).
-
-    Replaces the single-Gaussian + residual-doublet architecture with
-    peak detection on a smoothed envelope + per-peak local Gaussian validation.
-
-    Pipeline:
-      1. DC removal + broadband bandpass 7–80 kHz          [same as v1]
-      2. FFT → Doppler peak frequency                      [same as v1]
-      3. Narrow bandpass ±narrow_bw around Doppler          [same as v1]
-      4. Hilbert envelope                                   [same as v1]
-      5. Smooth envelope (uniform_filter1d)                 [NEW]
-      6. scipy.signal.find_peaks on smoothed envelope       [NEW]
-      7. Per-peak: local Gaussian fit + boundary extraction [NEW]
-      8. Merge overlapping events                           [NEW]
-
-    Returns:
-        events: list of (left_idx, right_idx) tuples
-        reason: rejection reason string (empty if accepted)
-        doublet_fit_failed: always False (kept for interface compat with v1)
-    """
-    N = len(signal)
-    nyquist = fs / 2
-
-    # Step 1: Remove DC offset + broadband bandpass
-    sig = signal - np.mean(signal)
-    try:
-        filtered = butter_bandpass_filter(sig, low_freq, high_freq, filter_order, fs)
-    except Exception:
-        return [], "broadband_filter_failed", False
-    filtered = filtered - np.mean(filtered)
-
-    # Step 2: FFT → Doppler peak frequency
-    amp_fft, freq_fft = FFT_calc(filtered, fs)
-    amp_fft[0] = 0  # ignore DC
-    doppler_freq = freq_fft[np.argmax(amp_fft)]
-
-    if doppler_freq < low_freq or doppler_freq > high_freq:
-        return [], "doppler_outside_band", False
-
-    # Step 3: Narrow bandpass around Doppler peak (±narrow_bw)
-    narrow_low = max(doppler_freq - narrow_bw, 1.0)
-    narrow_high = min(doppler_freq + narrow_bw, nyquist - 1000)
-    if narrow_low >= narrow_high:
-        return [], "narrow_band_invalid", False
-    try:
-        narrow_filtered = butter_bandpass_filter(
-            filtered, narrow_low, narrow_high, filter_order, fs)
-    except Exception:
-        return [], "narrow_bandpass_failed", False
-
-    # Step 4: Hilbert envelope
-    envelope = np.abs(hilbert(narrow_filtered))
-
-    # Step 5: Smooth envelope (suppresses narrow-band ripple, preserves event peaks)
-    smoothed = uniform_filter1d(envelope, size=smooth_window)
-
-    # Step 6: find_peaks on smoothed envelope
-    env_max = float(np.max(smoothed))
-    if env_max <= 0:
-        return [], "flat_envelope", False
-
-    peaks, _ = find_peaks(
-        smoothed,
-        height=min_height_frac * env_max,
-        distance=min_distance,
-        prominence=min_prominence_frac * env_max,
-        width=min_peak_width,
-    )
-
-    if len(peaks) == 0:
-        return [], "no_peaks_found", False
-
-    # Noise-floor estimate: 25th percentile of smoothed envelope is robust
-    # even when many peaks are found (mask-based approach fails when peaks
-    # mask most of the signal, collapsing noise_floor to 0).
-    noise_floor = float(np.percentile(smoothed, 25))
-
-    # Step 7: Per-peak local Gaussian fit + boundary extraction
-    x_data = np.arange(N, dtype=np.float64)
-    events = []
-
-    widths_result = peak_widths(smoothed, peaks, rel_height=0.5)
-    estimated_widths = widths_result[0]  # widths at half-prominence
-
-    for i, pk in enumerate(peaks):
-        pk_height = float(smoothed[pk])
-
-        # Local SNR check: peak must exceed local_snr_min × noise floor
-        if noise_floor > 0 and pk_height < local_snr_min * noise_floor:
-            continue
-
-        # Local window for Gaussian fit: ±2× estimated width
-        est_width = max(estimated_widths[i], 100)
-        window_half = int(2.0 * est_width)
-        win_lo = max(0, pk - window_half)
-        win_hi = min(N, pk + window_half)
-
-        # Local Gaussian fit on raw envelope (local window only)
-        local_x = x_data[win_lo:win_hi]
-        local_env = envelope[win_lo:win_hi]
-
-        try:
-            p0 = [float(envelope[pk]), float(pk), float(est_width / 2.35)]
-            popt, _ = curve_fit(gaussian, local_x, local_env, p0=p0, maxfev=5000)
-            amp_fit, mean_fit, std_fit = popt
-        except Exception:
-            continue  # local Gaussian fit failed → not a real event
-
-        if amp_fit <= 0 or abs(std_fit) < 1:
-            continue
-
-        # Boundary extraction: walk from peak to threshold_frac of local amplitude
-        y_local = gaussian(x_data, amp_fit, mean_fit, abs(std_fit))
-        threshold = threshold_frac * amp_fit
-
-        peak_idx = int(np.clip(mean_fit, 0, N - 1))
-        left_idx = peak_idx
-        while left_idx > 0 and y_local[left_idx] >= threshold:
-            left_idx -= 1
-        right_idx = peak_idx
-        while right_idx < N - 1 and y_local[right_idx] >= threshold:
-            right_idx += 1
-
-        # Per-event quality checks
-        width_frac = (right_idx - left_idx) / N
-        if width_frac < 0.01 or width_frac > 0.50:
-            continue
-        edge_margin = 0.02 * N
-        if left_idx < edge_margin and right_idx > N - edge_margin:
-            continue
-
-        # Global tracking validation: envelope inside label must be clearly
-        # elevated vs. the rest of the signal — matches the tracking audit
-        # at generate_yolo_dataset.py:646-650.
-        inside_mean = float(np.mean(envelope[left_idx:right_idx]))
-        outside = np.concatenate([envelope[:left_idx], envelope[right_idx:]])
-        if outside.size > 0:
-            tracking_ratio = inside_mean / max(float(np.mean(outside)), 1e-12)
-            if tracking_ratio < tracking_ratio_min:
-                continue
-
-        events.append((left_idx, right_idx))
-
-    if not events:
-        return [], "all_peaks_rejected", False
-
-    # Cap at max_events: keep the strongest peaks by envelope height
-    if len(events) > max_events:
-        events_with_height = [
-            (l, r, float(np.max(envelope[l:r]))) for l, r in events]
-        events_with_height.sort(key=lambda x: -x[2])
-        events = [(l, r) for l, r, _ in events_with_height[:max_events]]
-
-    # Step 8: Merge overlapping events
-    events.sort(key=lambda e: e[0])
-    merged = [events[0]]
-    for left, right in events[1:]:
-        prev_left, prev_right = merged[-1]
-        if left <= prev_right:
-            merged[-1] = (prev_left, max(prev_right, right))
-        else:
-            merged.append((left, right))
-
-    return merged, "", False
-
-
-def detect_events_v3(
-    signal,
-    fs=2_000_000,
-    filter_order=4,
-    low_freq=7000,
-    high_freq=80000,
-    narrow_bw=7000,
-    threshold_frac=0.30,
-    stft_nperseg=512,
-    stft_noverlap=384,
-    doppler_band_hz=2000.0,
-    min_doppler_concentration=0.30,
-    min_height_frac=0.15,
-    min_prominence_frac=0.15,
-    min_distance=800,
-    min_peak_width=50,
-    local_snr_min=5.0,
-    max_events=5,
-    tracking_ratio_min=1.5,
-):
-    """
-    Detect particle event boundaries in a 1D signal using a time-frequency
-    Doppler-band power trace (STFT-based).
-
-    Pipeline:
-      1. DC removal + broadband bandpass 7-80 kHz                [same as v2]
-      2. FFT -> Doppler peak frequency estimate f_d              [same as v2]
-      3. STFT of the bandpass-filtered signal                    [NEW]
-      4. Doppler-band power P_d(t) + total broadband power       [NEW]
-         P_t(t); spectral concentration C(t) = P_d(t) / P_t(t).
-      5. find_peaks on P_d(t) with height/prominence/SNR gates   [NEW]
-      6. Per-peak boundary extraction (P_d >= threshold_frac*P_peak)  [NEW]
-         + spectral-concentration gate (C(t) >= min_doppler_concentration
-         on average over the candidate window). This is the gate that
-         distinguishes a tonal Doppler carrier (real particle) from a
-         flat-spectrum transient (broadband interference) — the central
-         expert criterion for event annotation.
-      7. Tracking-ratio gate on the narrow Hilbert envelope      [same as v2]
-      8. Merge overlapping events                                [same as v2]
-
-    Returns:
-        events: list of (left_idx, right_idx) tuples in samples
-        reason: rejection reason string (empty if accepted)
-        doublet_fit_failed: always False (kept for v1/v2 interface compat)
-    """
-    N = len(signal)
-    nyquist = fs / 2
-
-    # Step 1: Remove DC offset + broadband bandpass
-    sig = signal - np.mean(signal)
-    try:
-        filtered = butter_bandpass_filter(sig, low_freq, high_freq, filter_order, fs)
-    except Exception:
-        return [], "broadband_filter_failed", False
-    filtered = filtered - np.mean(filtered)
-
-    # Step 2: FFT → Doppler peak frequency
-    amp_fft, freq_fft = FFT_calc(filtered, fs)
-    amp_fft[0] = 0  # ignore DC
-    doppler_freq = freq_fft[np.argmax(amp_fft)]
-
-    if doppler_freq < low_freq or doppler_freq > high_freq:
-        return [], "doppler_outside_band", False
-
-    # Step 3: STFT of the bandpass-filtered signal
-    freqs, _times_frame, Sxx = spectrogram(
-        filtered, fs=fs, nperseg=stft_nperseg,
-        noverlap=stft_noverlap, window="hann", mode="psd",
-    )
-    # freqs.shape = (n_freq_bins,)
-    # Sxx.shape   = (n_freq_bins, n_frames)
-
-    # Step 4: Doppler-band power trace P_d(t)
-    band_mask = (
-        (freqs >= max(doppler_freq - doppler_band_hz, 0))
-        & (freqs <= doppler_freq + doppler_band_hz)
-    )
-    if not band_mask.any():
-        return [], "doppler_band_empty", False
-
-    P_d = Sxx[band_mask, :].sum(axis=0)   # shape (n_frames,)
-    hop = stft_nperseg - stft_noverlap
-
-    # Total broadband power per frame for the spectral-concentration gate.
-    # A tonal Doppler carrier concentrates power inside the narrow band
-    # (C ~ 0.5-0.8); a flat-spectrum transient disperses it across the
-    # whole 7-80 kHz band (C ~ doppler_band_hz / (high_freq - low_freq) ~ 0.05).
-    total_mask = (freqs >= low_freq) & (freqs <= high_freq)
-    if not total_mask.any():
-        return [], "broadband_band_empty", False
-    P_total = Sxx[total_mask, :].sum(axis=0) + 1e-12
-    concentration = P_d / P_total      # C(t) in [0, 1]
-
-    P_max = float(P_d.max())
-    if P_max <= 0:
-        return [], "flat_doppler_band", False
-
-    # Step 5: find_peaks on P_d(t)
-    # Convert sample-domain distances to STFT frames
-    min_dist_frames = max(1, int(round(min_distance / hop)))
-    min_width_frames = max(1, int(round(min_peak_width / hop)))
-
-    peaks, _ = find_peaks(
-        P_d,
-        height=min_height_frac * P_max,
-        prominence=min_prominence_frac * P_max,
-        distance=min_dist_frames,
-        width=min_width_frames,
-    )
-
-    if len(peaks) == 0:
-        return [], "no_peaks_found", False
-
-    # Noise-floor estimate: 25th percentile of P_d is robust to multiple peaks
-    noise_floor = float(np.percentile(P_d, 25))
-
-    # Step 6: Per-peak boundary extraction on P_d + tracking-ratio gate.
-    # Build the narrow-band Hilbert envelope once (reused for all peaks).
-    narrow_low = max(doppler_freq - narrow_bw, 1.0)
-    narrow_high = min(doppler_freq + narrow_bw, nyquist - 1000)
-    if narrow_low >= narrow_high:
-        return [], "narrow_band_invalid", False
-    try:
-        narrow_filtered = butter_bandpass_filter(
-            filtered, narrow_low, narrow_high, filter_order, fs)
-    except Exception:
-        return [], "narrow_bandpass_failed", False
-    envelope = np.abs(hilbert(narrow_filtered))
-
-    events = []
-    for f_pk in peaks:
-        pk_height = float(P_d[f_pk])
-
-        # Local SNR check: peak must exceed local_snr_min x noise floor
-        if noise_floor > 0 and pk_height < local_snr_min * noise_floor:
-            continue
-
-        # Walk left/right from the peak frame until P_d drops below threshold
-        threshold = threshold_frac * pk_height
-        left = f_pk
-        while left > 0 and P_d[left] >= threshold:
-            left -= 1
-        right = f_pk
-        while right < len(P_d) - 1 and P_d[right] >= threshold:
-            right += 1
-
-        # Spectral-concentration gate: the candidate window must be
-        # dominated by power inside the narrow Doppler band, not spread
-        # across the whole broadband. This is the central expert
-        # criterion that separates a tonal carrier (true particle) from
-        # a flat-spectrum transient.
-        c_mean = float(concentration[left:right + 1].mean())
-        if c_mean < min_doppler_concentration:
-            continue
-
-        # Convert frame indices to sample indices using the centre of
-        # each STFT frame so the extracted width is unbiased
-        # (boundary-extension by stft_nperseg on the right would bias
-        # measured_width by ~+stft_nperseg samples).
-        half_win = stft_nperseg // 2
-        left_sample = max(0, int(left * hop + half_win))
-        right_sample = min(N, int(right * hop + half_win))
-
-        # Per-event quality checks
-        width_frac = (right_sample - left_sample) / N
-        if width_frac < 0.01 or width_frac > 0.50:
-            continue
-        edge_margin = 0.02 * N
-        if left_sample < edge_margin and right_sample > N - edge_margin:
-            continue
-
-        # Tracking-ratio gate: narrow-band envelope inside label must be
-        # clearly elevated vs. the rest of the signal (same gate as v2).
-        inside_mean = float(np.mean(envelope[left_sample:right_sample]))
-        outside = np.concatenate([envelope[:left_sample], envelope[right_sample:]])
-        if outside.size > 0:
-            ratio = inside_mean / max(float(np.mean(outside)), 1e-12)
-            if ratio < tracking_ratio_min:
-                continue
-
-        events.append((left_sample, right_sample))
-
-    if not events:
-        return [], "all_peaks_rejected", False
-
-    # Step 7: Cap at max_events — keep peaks with highest P_d value
-    if len(events) > max_events:
-        events_with_height = [
-            (l, r, float(P_d[int(round((l / hop + r / hop) / 2))]))
-            for l, r in events
-        ]
-        events_with_height.sort(key=lambda x: -x[2])
-        events = [(l, r) for l, r, _ in events_with_height[:max_events]]
-
-    # Step 8: Merge overlapping events
-    events.sort(key=lambda e: e[0])
-    merged = [events[0]]
-    for left, right in events[1:]:
-        prev_left, prev_right = merged[-1]
-        if left <= prev_right:
-            merged[-1] = (prev_left, max(prev_right, right))
-        else:
-            merged.append((left, right))
-
-    return merged, "", False
+P1_ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(P1_ROOT) not in sys.path:
+    sys.path.insert(0, str(P1_ROOT))
+
+from detseg.data.event_detection import (
+    FFT_calc,
+    butter_bandpass_filter,
+    detect_events_v1,
+    detect_events_v2,
+    detect_events_v3,
+)
 
 
 # ── Data augmentation (for class balancing on train split) ─────────────────
@@ -639,19 +79,22 @@ def balance_classes(samples, particle_class_ids, rng, target=0):
     so the caller can write them with a distinct file prefix for auditability.
 
     Args:
-        samples: list of (class_id, signal, events) — the split to balance.
+        samples: list of tuples whose first three fields are
+            (class_id, signal, events). Extra source metadata is preserved for
+            the manifest.
         particle_class_ids: iterable of class ids to balance (e.g. {0, 1, 2}).
         rng: numpy.random.Generator instance.
         target: target count per class. If <= 0, uses the max class count.
 
     Returns:
-        added: list of (class_id, aug_signal, events) for new synthetic samples.
+        added: list of augmented samples with source metadata preserved.
         added_counts: dict {class_id: count_added}.
         target_used: the target sample count actually applied.
     """
     particle_class_ids = set(particle_class_ids)
     counts = {cid: 0 for cid in particle_class_ids}
-    for cid, _, _ in samples:
+    for sample in samples:
+        cid = sample[0]
         if cid in particle_class_ids:
             counts[cid] += 1
 
@@ -669,12 +112,34 @@ def balance_classes(samples, particle_class_ids, rng, target=0):
         if not source:
             continue
         for _ in range(needed):
-            _, signal, events = source[int(rng.integers(0, len(source)))]
+            sample = source[int(rng.integers(0, len(source)))]
+            signal, events = sample[1], sample[2]
             aug_sig, aug_ev = augment_signal(signal, events, rng)
-            added.append((cid, aug_sig, aug_ev))
+            source_path = sample[3] if len(sample) > 3 else ""
+            source_name = sample[4] if len(sample) > 4 else ""
+            added.append((cid, aug_sig, aug_ev, source_path, source_name,
+                          "augmentation"))
             added_counts[cid] += 1
 
     return added, added_counts, target
+
+
+def _source_stem(source_name, fallback):
+    """Return a filesystem-safe basename stem for source-named outputs."""
+    stem = os.path.splitext(os.path.basename(str(source_name)))[0]
+    return stem or fallback
+
+
+def _unique_basename(split_name, basename, used_basenames):
+    """Avoid accidental overwrite when preserving source names."""
+    used = used_basenames.setdefault(split_name, set())
+    candidate = basename
+    dup_idx = 1
+    while candidate in used:
+        candidate = f"{basename}__dup{dup_idx:02d}"
+        dup_idx += 1
+    used.add(candidate)
+    return candidate
 
 
 def _write_sample(output_dir, split_name, basename, signal, events, cid):
@@ -1007,10 +472,13 @@ def main():
                              "the legacy warn-only behaviour.")
     parser.add_argument("--audit-off-target-max", type=float, default=0.05,
                         help="Max fraction of off-target labels per class before "
-                             "--audit-strict fails the run (default 0.05 = 5 %).")
+                             "--audit-strict fails the run (default 0.05 = 5 %%).")
     parser.add_argument("--audit-wide-max", type=float, default=0.03,
                         help="Max fraction of too-wide labels per class before "
-                             "--audit-strict fails the run (default 0.03 = 3 %).")
+                             "--audit-strict fails the run (default 0.03 = 3 %%).")
+    parser.add_argument("--preserve-source-names", action="store_true",
+                        help="Write non-augmented samples with their original "
+                             "source filename stem and emit source_manifest.csv.")
     args = parser.parse_args()
 
     np.random.seed(args.seed)
@@ -1033,9 +501,10 @@ def main():
     PARTICLE_CLASS_IDS = {0, 1, 2}
 
     # ── Process particle signals ────────────────────────────────────────────
-    all_samples = []        # (class_id, signal_array, events_list)
+    all_samples = []        # (class_id, signal_array, events_list, source_path, source_name, role)
     rejection_log = {}      # class_id → {reason: count}
     rejection_details = []  # per-sample rejection/audit data for CSV
+    source_manifest_rows = []
     accept_count = {}
     doublet_fit_failures = 0
 
@@ -1111,6 +580,14 @@ def main():
                     "file": fname, "class": cname,
                     "reason": reason, "note": ""
                 })
+                source_manifest_rows.append({
+                    "split": "", "class": cname, "source_role": "particle",
+                    "source_path": fpath, "source_name": fname,
+                    "output_basename": "", "output_signal_path": "",
+                    "output_label_path": "", "accepted": False,
+                    "reason": reason, "note": "", "n_events": 0,
+                    "augmented": False,
+                })
                 continue
 
             # Log relaxed acceptances for audit (v1 only)
@@ -1128,7 +605,7 @@ def main():
                     "reason": "doublet_fit_failed", "note": "warning_only"
                 })
 
-            all_samples.append((cid, signal, events))
+            all_samples.append((cid, signal, events, fpath, fname, "particle"))
             accept_count[cid] += 1
 
     # ── Process noise signals ───────────────────────────────────────────────
@@ -1152,9 +629,10 @@ def main():
             n_segs = len(signal) // seg_len
             for i in range(n_segs):
                 segment = signal[i * seg_len : (i + 1) * seg_len]
-                noise_segments.append(segment)
+                seg_name = f"{os.path.splitext(fname)[0]}_seg{i:04d}.npy"
+                noise_segments.append((segment, fpath, seg_name, "noise_segment"))
         else:
-            noise_segments.append(signal)
+            noise_segments.append((signal, fpath, fname, "noise"))
 
     # Optionally subsample noise to target count
     if args.noise_target > 0 and len(noise_segments) > args.noise_target:
@@ -1163,7 +641,7 @@ def main():
 
     # Noise length mismatch warning
     if noise_segments:
-        noise_signal_len = len(noise_segments[0])
+        noise_signal_len = len(noise_segments[0][0])
         if noise_signal_len != PARTICLE_SIGNAL_LEN:
             print(f"\nWARNING: Noise segments have length {noise_signal_len}, "
                   f"but particle signals have length {PARTICLE_SIGNAL_LEN}. "
@@ -1171,8 +649,9 @@ def main():
     else:
         noise_signal_len = PARTICLE_SIGNAL_LEN
 
-    for seg in noise_segments:
-        all_samples.append((NOISE_CLASS_ID, seg, []))
+    for seg, source_path, source_name, source_role in noise_segments:
+        all_samples.append((NOISE_CLASS_ID, seg, [], source_path, source_name,
+                            source_role))
 
     accept_count[NOISE_CLASS_ID] = len(noise_segments)
     rejection_log[NOISE_CLASS_ID] = {}
@@ -1262,22 +741,63 @@ def main():
     # ── Write original samples ──────────────────────────────────────────────
     counters = {s: {c: 0 for c in range(len(ALL_NAMES))} for s in split_samples}
     aug_counters = {c: 0 for c in range(len(CLASS_NAMES))}
+    used_basenames = {s: set() for s in split_samples}
 
     for split_name, sample_list in split_samples.items():
-        for cid, signal, events in sample_list:
+        for sample in sample_list:
+            cid, signal, events = sample[0], sample[1], sample[2]
+            source_path = sample[3] if len(sample) > 3 else ""
+            source_name = sample[4] if len(sample) > 4 else ""
+            source_role = sample[5] if len(sample) > 5 else ""
             seq = counters[split_name][cid]
             counters[split_name][cid] += 1
-            basename = f"{ALL_NAMES[cid]}_{split_name}_{seq:04d}"
+            legacy_basename = f"{ALL_NAMES[cid]}_{split_name}_{seq:04d}"
+            if args.preserve_source_names:
+                basename = _source_stem(source_name, legacy_basename)
+                if cid == NOISE_CLASS_ID and not basename.lower().startswith("noise"):
+                    basename = f"noise__{basename}"
+                basename = _unique_basename(split_name, basename, used_basenames)
+            else:
+                basename = legacy_basename
+                used_basenames[split_name].add(basename)
             _write_sample(args.output, split_name, basename,
                           signal, events, cid)
+            source_manifest_rows.append({
+                "split": split_name, "class": ALL_NAMES[cid],
+                "source_role": source_role, "source_path": source_path,
+                "source_name": source_name, "output_basename": basename,
+                "output_signal_path": os.path.join(split_name, "signals", f"{basename}.npy"),
+                "output_label_path": os.path.join(split_name, "labels", f"{basename}.txt"),
+                "accepted": True, "reason": "", "note": "",
+                "n_events": len(events), "augmented": False,
+            })
 
     # ── Write augmented samples (train only, distinct prefix) ──────────────
-    for cid, signal, events in augmented_samples:
+    for sample in augmented_samples:
+        cid, signal, events = sample[0], sample[1], sample[2]
+        source_path = sample[3] if len(sample) > 3 else ""
+        source_name = sample[4] if len(sample) > 4 else ""
+        source_role = sample[5] if len(sample) > 5 else "augmentation"
         seq = aug_counters[cid]
         aug_counters[cid] += 1
-        basename = f"{ALL_NAMES[cid]}_train_aug_{seq:04d}"
+        if args.preserve_source_names:
+            source_stem = _source_stem(source_name, ALL_NAMES[cid])
+            basename = _unique_basename("train", f"{source_stem}__aug_{seq:04d}",
+                                        used_basenames)
+        else:
+            basename = f"{ALL_NAMES[cid]}_train_aug_{seq:04d}"
+            used_basenames["train"].add(basename)
         _write_sample(args.output, "train", basename, signal, events, cid)
         counters["train"][cid] += 1  # include augmented in train totals
+        source_manifest_rows.append({
+            "split": "train", "class": ALL_NAMES[cid],
+            "source_role": source_role, "source_path": source_path,
+            "source_name": source_name, "output_basename": basename,
+            "output_signal_path": os.path.join("train", "signals", f"{basename}.npy"),
+            "output_label_path": os.path.join("train", "labels", f"{basename}.txt"),
+            "accepted": True, "reason": "", "note": "",
+            "n_events": len(events), "augmented": True,
+        })
 
     # ── Print split summary ─────────────────────────────────────────────────
     print(f"\n{'='*55}")
@@ -1357,6 +877,9 @@ def main():
                 "off_target_max": float(args.audit_off_target_max),
                 "wide_max": float(args.audit_wide_max),
             },
+            "naming": {
+                "preserve_source_names": bool(args.preserve_source_names),
+            },
         },
         "splits": {
             sn: {
@@ -1380,6 +903,20 @@ def main():
         yaml.dump(yaml_data, f, default_flow_style=False, sort_keys=False)
 
     print(f"\nConfig written to: {yaml_path}")
+
+    if source_manifest_rows:
+        manifest_path = os.path.join(args.output, "source_manifest.csv")
+        fieldnames = [
+            "split", "class", "source_role", "source_path", "source_name",
+            "output_basename", "output_signal_path", "output_label_path",
+            "accepted", "reason", "note", "n_events", "augmented",
+        ]
+        with open(manifest_path, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(source_manifest_rows)
+        print(f"Source manifest written to: {manifest_path} "
+              f"({len(source_manifest_rows)} entries)")
 
     # ── Post-generation validation ──────────────────────────────────────────
     _validate_dataset(args.output, CLASS_NAMES)

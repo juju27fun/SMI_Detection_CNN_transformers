@@ -118,7 +118,7 @@ def apply_publication_style() -> None:
 # (inception1d ↔ InceptionTime1D, resnet1d ↔ ResNet1D); segmentation
 # models pick up the remaining CVD-safe hues.
 MODEL_COLORS = {
-    # Detection backbones. swin1d holds the reddish-purple "rose" slot
+    # Detection backbones / transformer segmenters. swin1d holds the reddish-purple "rose" slot
     # so it lines up with FAMILY_COLORS["Transformer"] and stays pink
     # whether a figure encodes per-model or per-family.
     "fcn1d":           "#0072B2",  # blue (OI)
@@ -227,9 +227,9 @@ def _filter_records(
 ) -> list[dict]:
     """Return the subset of records matching the filter kwargs.
 
-    ``head``          : exact match on ``rec['head']`` (or fall back to
-                        ``yolo`` for legacy records that predate the
-                        ``--head`` CLI flag).
+    ``head``          : exact match on detection ``rec['head']`` (or fall back
+                        to ``yolo`` for legacy records). Segmentation rows are
+                        not head-filtered.
     ``param_budget``  : exact match on ``rec['param_budget']``.
     ``task``          : exact match on ``rec['task']``.
     ``models``        : iterable of allowed ``rec['model']`` values; any
@@ -244,7 +244,7 @@ def _filter_records(
     for r in records:
         if task is not None and r.get("task") != task:
             continue
-        if head is not None:
+        if head is not None and r.get("task") == "detection":
             rh = _pick(r, "head", default="yolo")
             if rh != head:
                 continue
@@ -1443,6 +1443,14 @@ def generate_latency_scaling(
 CLASS_NAMES_DEFAULT = ("2um", "4um", "10um")
 
 
+def _infer_class_names(records: list[dict]) -> tuple[str, ...] | None:
+    for rec in records:
+        names = rec.get("class_names")
+        if isinstance(names, list) and names:
+            return tuple(str(name) for name in names)
+    return None
+
+
 # ──────────────────────────────────────────────────────────────────────
 # F6 — Confusion matrix at F1-optimal threshold (Q2)
 # Directive: "A confusion matrix at your operating threshold, using
@@ -1546,7 +1554,7 @@ def generate_confusion_matrix(
     out_dir: pathlib.Path,
     *,
     head: str | None = "fcos",
-    class_names: Iterable[str] = CLASS_NAMES_DEFAULT,
+    class_names: Iterable[str] | None = None,
     models: Iterable[str] | None = None,
     representatives_per_family: int = 1,
     log_norm: bool = False,
@@ -1582,8 +1590,10 @@ def generate_confusion_matrix(
       cell, so the explicit scale is redundant.
     """
     apply_publication_style()
+    if class_names is None:
+        class_names = _infer_class_names(records) or CLASS_NAMES_DEFAULT
     class_names = tuple(class_names) + ("bg / missed",)
-    K = len(class_names) - 1  # 3 real classes
+    K = len(class_names) - 1
 
     by_model: dict[str, list[dict]] = defaultdict(list)
     for r in _filter_records(records, head=head, task="detection", models=models):

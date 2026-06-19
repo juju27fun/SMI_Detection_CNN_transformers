@@ -12,12 +12,20 @@ from detseg.models.segmenters.ecg_delnet import ECGDelNet1D
 from detseg.models.segmenters.ed_tcn import EDTCN1D
 from detseg.models.segmenters.ms_tcn import MSTCN1D
 from detseg.models.segmenters.phasenet import PhaseNet1D
+from detseg.models.segmenters.transformer_segmenter import (
+    PatchTSTSegmenter1D,
+    SwinSegmenter1D,
+)
+from detseg.models.segmenters.scale_to_budget import scale_segmenter_to_budget
 
 _SEGMENTER_FACTORIES = {
     "phasenet": PhaseNet1D,
     "ecg_delnet": ECGDelNet1D,
     "ed_tcn": EDTCN1D,
     "ms_tcn": MSTCN1D,
+    "patchtst": PatchTSTSegmenter1D,
+    "swin1d": SwinSegmenter1D,
+    "swin": SwinSegmenter1D,
 }
 
 
@@ -36,5 +44,8 @@ __all__ = [
     "ECGDelNet1D",
     "EDTCN1D",
     "MSTCN1D",
+    "PatchTSTSegmenter1D",
+    "SwinSegmenter1D",
     "build_segmenter",
+    "scale_segmenter_to_budget",
 ]

@@ -17,6 +17,8 @@ Loss components (summed):
   - ``bbox_loss``: IoU loss on ``(l, r)`` distances, positives only.
   - ``ctr_loss``: BCE-with-logits on centerness target
     ``sqrt(min(l, r) / max(l, r))``, positives only.
+  - optional ``scale_ord_loss``: margin regularization on known-class
+    positive classification logits, encouraging ordered scale separation.
 """
 
 from __future__ import annotations
@@ -95,6 +97,10 @@ class FCOS1DLoss(nn.Module):
         lambda_cls: float = 1.0,
         lambda_bbox: float = 1.0,
         lambda_ctr: float = 1.0,
+        class_weights: Iterable[float] | None = None,
+        lambda_scale_ord: float = 0.0,
+        scale_ord_margin: float = 0.5,
+        scale_ord_class_weights: Iterable[float] | None = None,
     ) -> None:
         super().__init__()
         self.num_classes = num_classes
@@ -132,6 +138,31 @@ class FCOS1DLoss(nn.Module):
         self.lambda_cls = lambda_cls
         self.lambda_bbox = lambda_bbox
         self.lambda_ctr = lambda_ctr
+        self.lambda_scale_ord = float(lambda_scale_ord)
+        self.scale_ord_margin = float(scale_ord_margin)
+        if class_weights is None:
+            self.register_buffer("class_weights", torch.ones(self.num_classes), persistent=False)
+        else:
+            weights = torch.tensor([float(w) for w in class_weights], dtype=torch.float32)
+            if weights.numel() != self.num_classes:
+                raise ValueError(
+                    f"class_weights must have {self.num_classes} values, got {weights.numel()}"
+                )
+            self.register_buffer("class_weights", weights, persistent=False)
+        if scale_ord_class_weights is None:
+            self.register_buffer(
+                "scale_ord_class_weights",
+                torch.ones(self.num_classes),
+                persistent=False,
+            )
+        else:
+            weights = torch.tensor([float(w) for w in scale_ord_class_weights], dtype=torch.float32)
+            if weights.numel() != self.num_classes:
+                raise ValueError(
+                    "scale_ord_class_weights must have "
+                    f"{self.num_classes} values, got {weights.numel()}"
+                )
+            self.register_buffer("scale_ord_class_weights", weights, persistent=False)
 
     def _assign_single(
         self,
@@ -139,17 +170,21 @@ class FCOS1DLoss(nn.Module):
         input_length: int,
         level_lengths: list[int],
         device: torch.device,
-    ) -> tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor]]:
+    ) -> tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor], list[torch.Tensor]]:
         """Per-sample assignment. Returns (cls_label, bbox_target, pos_mask)
         lists with one entry per level.
 
         ``cls_label[i]`` : ``(L_i,)`` long, ``num_classes`` for background.
         ``bbox_target[i]`` : ``(L_i, 2)``, (l, r) distances (only valid at pos).
         ``pos_mask[i]`` : ``(L_i,)`` bool.
+        ``cls_valid_mask[i]`` : ``(L_i,)`` bool. False marks ignored positives
+        such as P2 ``unclear`` events: they are still localization positives
+        but do not contribute to classification loss.
         """
         cls_labels: list[torch.Tensor] = []
         bbox_targets: list[torch.Tensor] = []
         pos_masks: list[torch.Tensor] = []
+        cls_valid_masks: list[torch.Tensor] = []
 
         # Unpack targets (K, 3): class_id, center_norm, width_norm.
         if targets.numel() == 0:
@@ -157,11 +192,16 @@ class FCOS1DLoss(nn.Module):
                 cls_labels.append(torch.full((L,), self.num_classes, dtype=torch.long, device=device))
                 bbox_targets.append(torch.zeros((L, 2), device=device))
                 pos_masks.append(torch.zeros((L,), dtype=torch.bool, device=device))
-            return cls_labels, bbox_targets, pos_masks
+                cls_valid_masks.append(torch.ones((L,), dtype=torch.bool, device=device))
+            return cls_labels, bbox_targets, pos_masks, cls_valid_masks
 
         gt_cls = targets[:, 0].long().to(device)
         gt_center = targets[:, 1].to(device) * input_length
         gt_width = targets[:, 2].to(device) * input_length
+        if targets.shape[1] >= 4:
+            gt_cls_weight = targets[:, 3].to(device).float()
+        else:
+            gt_cls_weight = torch.ones_like(gt_width, dtype=torch.float32, device=device)
         gt_left = gt_center - gt_width / 2
         gt_right = gt_center + gt_width / 2
         gt_area = gt_width  # 1D "area" = width
@@ -184,17 +224,20 @@ class FCOS1DLoss(nn.Module):
 
             cls_label = torch.full((L,), self.num_classes, dtype=torch.long, device=device)
             bbox_target = torch.zeros((L, 2), device=device)
+            cls_valid = torch.ones((L,), dtype=torch.bool, device=device)
             if pos.any():
                 sel_gt = best_gt[pos]
                 cls_label[pos] = gt_cls[sel_gt]
+                cls_valid[pos] = gt_cls_weight[sel_gt] > 0
                 bbox_target[pos, 0] = l_dist[pos, sel_gt]
                 bbox_target[pos, 1] = r_dist[pos, sel_gt]
 
             cls_labels.append(cls_label)
             bbox_targets.append(bbox_target)
             pos_masks.append(pos)
+            cls_valid_masks.append(cls_valid)
 
-        return cls_labels, bbox_targets, pos_masks
+        return cls_labels, bbox_targets, pos_masks, cls_valid_masks
 
     def forward(
         self,
@@ -218,6 +261,7 @@ class FCOS1DLoss(nn.Module):
         # Flatten across batch and levels, aligning preds and targets.
         all_cls_logits = []
         all_cls_targets = []
+        all_cls_valid = []
         pos_bbox_pred = []
         pos_bbox_target = []
         pos_ctr_pred = []
@@ -232,14 +276,16 @@ class FCOS1DLoss(nn.Module):
             cls_tgt_lvl = torch.cat([per_sample[b][0][i] for b in range(B)], dim=0)  # (B*L,)
             bbox_tgt_lvl = torch.cat([per_sample[b][1][i] for b in range(B)], dim=0)  # (B*L, 2)
             pos_lvl = torch.cat([per_sample[b][2][i] for b in range(B)], dim=0)  # (B*L,)
+            cls_valid_lvl = torch.cat([per_sample[b][3][i] for b in range(B)], dim=0)  # (B*L,)
 
             # One-hot classification target (num_classes for background -> all zeros).
             cls_onehot = torch.zeros_like(cls_lvl)
-            fg = cls_tgt_lvl < self.num_classes
+            fg = (cls_tgt_lvl >= 0) & (cls_tgt_lvl < self.num_classes)
             if fg.any():
                 cls_onehot[fg, cls_tgt_lvl[fg]] = 1.0
             all_cls_logits.append(cls_lvl)
             all_cls_targets.append(cls_onehot)
+            all_cls_valid.append(cls_valid_lvl)
 
             if pos_lvl.any():
                 pos_bbox_pred.append(reg_lvl[pos_lvl])
@@ -249,13 +295,40 @@ class FCOS1DLoss(nn.Module):
 
         cls_logits_cat = torch.cat(all_cls_logits, dim=0)
         cls_targets_cat = torch.cat(all_cls_targets, dim=0)
+        cls_valid_cat = torch.cat(all_cls_valid, dim=0)
         num_pos = sum(int(p.numel()) for p in pos_ctr_pred)
         num_pos_clamped = max(num_pos, 1)
 
+        cls_loss_matrix = _sigmoid_focal_loss(
+            cls_logits_cat, cls_targets_cat, self.alpha, self.gamma
+        )
+        positive_class_weights = 1.0 + cls_targets_cat * (self.class_weights[None, :] - 1.0)
+        cls_loss_all = (cls_loss_matrix * positive_class_weights).sum(dim=1)
         cls_loss = (
-            _sigmoid_focal_loss(cls_logits_cat, cls_targets_cat, self.alpha, self.gamma).sum()
+            cls_loss_all[cls_valid_cat].sum()
             / num_pos_clamped
         )
+        scale_ord_loss = cls_loss.new_zeros(())
+        if self.lambda_scale_ord > 0 and self.num_classes > 1:
+            known_pos = cls_valid_cat & (cls_targets_cat.sum(dim=1) > 0)
+            if known_pos.any():
+                pos_logits = cls_logits_cat[known_pos]
+                pos_targets = cls_targets_cat[known_pos]
+                true_idx = pos_targets.argmax(dim=1)
+                true_logits = pos_logits.gather(1, true_idx[:, None])
+                class_idx = torch.arange(self.num_classes, device=device, dtype=torch.long)[None, :]
+                distances = (class_idx - true_idx[:, None]).abs().to(pos_logits.dtype)
+                margins = self.scale_ord_margin * distances
+                violations = margins - (true_logits - pos_logits)
+                non_true = class_idx != true_idx[:, None]
+                per_class_weights = self.scale_ord_class_weights[true_idx][:, None]
+                violation_weights = per_class_weights.expand_as(violations)
+                relu_violations = F.relu(violations[non_true])
+                relu_weights = violation_weights[non_true]
+                scale_ord_loss = (
+                    (relu_violations * relu_weights).sum()
+                    / relu_weights.sum().clamp(min=1e-6)
+                )
 
         if pos_bbox_pred:
             pred_lr = torch.cat(pos_bbox_pred, dim=0)
@@ -276,12 +349,14 @@ class FCOS1DLoss(nn.Module):
             self.lambda_cls * cls_loss
             + self.lambda_bbox * bbox_loss
             + self.lambda_ctr * ctr_loss
+            + self.lambda_scale_ord * scale_ord_loss
         )
         parts = {
             "loss/total": float(total.detach()),
             "loss/cls": float(cls_loss.detach()),
             "loss/bbox": float(bbox_loss.detach()),
             "loss/ctr": float(ctr_loss.detach()),
+            "loss/scale_ord": float(scale_ord_loss.detach()),
             "n_pos_points": float(num_pos),
         }
         return total, parts

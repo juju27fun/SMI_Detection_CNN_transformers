@@ -183,6 +183,8 @@ def aggregate(
             # even for rows where the primary metric is already mAP@0.5.
             "test_mIoU": rec.get("test_mIoU"),
             "total_training_time_sec": rec.get("total_training_time_sec"),
+            "param_budget": rec.get("param_budget"),
+            "budget_params_actual": rec.get("budget_params_actual"),
         }
         for c in _EFFICIENCY_COLS:
             row[c] = rec.get(c)
@@ -204,6 +206,7 @@ def aggregate(
     per_run_cols = [
         "task", "model", "seed",
         "params", "macs", "size_mb", "latency_median_ms", "peak_ram_mb",
+        "param_budget", "budget_params_actual",
         "primary_metric_name", "primary_metric_value",
         "test_mAP@0.5",
         *_OOD_COLS,
@@ -217,6 +220,8 @@ def aggregate(
     # ── summary_by_model.csv ──
     numeric_cols = [
         *_EFFICIENCY_COLS,
+        "param_budget",
+        "budget_params_actual",
         "test_mAP@0.5",
         "test_mIoU",
         "primary_metric_value",

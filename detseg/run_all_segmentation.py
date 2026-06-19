@@ -1,4 +1,4 @@
-"""Orchestrate the segmentation benchmark: 4 models × N seeds.
+"""Orchestrate the segmentation benchmark: model zoo × N seeds.
 
 Spawns one `python -m detseg.train_segmentation` subprocess per (model,
 seed). After all runs finish (or `--aggregate-only` is set), loads all
@@ -8,7 +8,7 @@ JSON results in `output_dir/runs/` and writes:
   - `output_dir/leaderboard.md`        — ranked table sorted by test mIoU
 
 Usage:
-    # Full run (4 models × 3 seeds, online W&B)
+    # Full run (default model zoo × 3 seeds, online W&B)
     python -m detseg.run_all_segmentation --epochs 50
 
     # Offline W&B
@@ -24,13 +24,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import pathlib
 import subprocess
 import sys
-from datetime import datetime
 
-DEFAULT_MODELS = ("phasenet", "ecg_delnet", "ed_tcn", "ms_tcn")
+from detseg.benchmark_tables import SEGMENTATION_SPEC, aggregate_results as _aggregate_results
+
+DEFAULT_MODELS = ("phasenet", "ecg_delnet", "ed_tcn", "ms_tcn", "patchtst", "swin1d")
 DEFAULT_SEEDS = (42, 123, 7)
 
 
@@ -43,7 +43,26 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--epochs", type=int, default=50)
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--lr", type=float, default=2e-3)
-    p.add_argument("--data-dir", type=str, default="yolo_dataset")
+    p.add_argument("--lr-cnn", type=float, default=None,
+                   help="Forward --lr-cnn to train_segmentation. Omit to use trainer default.")
+    p.add_argument("--lr-transformer", type=float, default=None,
+                   help="Forward --lr-transformer to train_segmentation. Omit to use trainer default.")
+    p.add_argument("--lr-warmup-epochs", type=int, default=None,
+                   help="Forward --lr-warmup-epochs to train_segmentation. Omit to use trainer default.")
+    p.add_argument("--param-budget", type=int, default=None,
+                   help="Forward --param-budget to train_segmentation.")
+    p.add_argument("--param-budget-tolerance", type=float, default=0.2,
+                   help="Forward --param-budget-tolerance to train_segmentation.")
+    p.add_argument("--macs-mode", choices=["auto", "off"], default="auto",
+                   help="Forward --macs-mode to train_segmentation.")
+    p.add_argument("--skip-macs", action="store_true",
+                   help="Forward --skip-macs to train_segmentation.")
+    p.add_argument("--data-dir", type=str, default="yolo_dataset_v3")
+    p.add_argument("--data-audit", choices=["off", "warn", "strict"], default=None,
+                   help="Forward --data-audit to train_segmentation. Omit to use "
+                        "the trainer default warning preflight.")
+    p.add_argument("--data-audit-max-long-samples", type=int, default=None,
+                   help="Forward --data-audit-max-long-samples to train_segmentation.")
     p.add_argument("--output-dir", type=str, default="detseg_output_seg")
     p.add_argument("--wandb-offline", action="store_true")
     p.add_argument("--no-wandb", action="store_true")
@@ -78,6 +97,23 @@ def _run_one(model: str, seed: int, args) -> int:
         "--output-dir", args.output_dir,
         "--run-id", f"run{seed}",
     ]
+    if args.lr_cnn is not None:
+        cmd.extend(["--lr-cnn", str(args.lr_cnn)])
+    if args.lr_transformer is not None:
+        cmd.extend(["--lr-transformer", str(args.lr_transformer)])
+    if args.lr_warmup_epochs is not None:
+        cmd.extend(["--lr-warmup-epochs", str(args.lr_warmup_epochs)])
+    if args.data_audit is not None:
+        cmd.extend(["--data-audit", args.data_audit])
+    if args.data_audit_max_long_samples is not None:
+        cmd.extend(["--data-audit-max-long-samples", str(args.data_audit_max_long_samples)])
+    if args.param_budget is not None:
+        cmd.extend(["--param-budget", str(args.param_budget)])
+        cmd.extend(["--param-budget-tolerance", str(args.param_budget_tolerance)])
+    if args.skip_macs:
+        cmd.append("--skip-macs")
+    elif args.macs_mode != "auto":
+        cmd.extend(["--macs-mode", args.macs_mode])
     if args.wandb_offline:
         cmd.append("--wandb-offline")
     if args.no_wandb:
@@ -116,96 +152,7 @@ def _postprocess_one(model: str, seed: int, args) -> int:
 
 
 def aggregate_results(output_dir: str) -> None:
-    """Load all JSONs in <output_dir>/runs/ and write summary.csv + leaderboard.md."""
-    import pandas as pd  # local import to avoid pandas cost on dry-run
-
-    out = pathlib.Path(output_dir)
-    runs_dir = out / "runs"
-    if not runs_dir.exists():
-        print(f"No runs directory at {runs_dir}, nothing to aggregate.")
-        return
-
-    records = []
-    for jf in sorted(runs_dir.glob("*.json")):
-        with open(jf) as f:
-            records.append(json.load(f))
-    if not records:
-        print("No JSON result files found.")
-        return
-
-    df = pd.DataFrame(records)
-
-    # Per-run table.
-    per_run_cols = [
-        "model", "seed", "params", "macs", "size_mb",
-        "latency_median_ms", "peak_ram_mb",
-        "best_val_accuracy", "best_epoch",
-        "test_mIoU", "test_dice_mean", "test_pixel_acc", "test_boundary_f1",
-        "test_mAP@0.5",
-        "total_training_time_sec",
-    ]
-    per_run_cols = [c for c in per_run_cols if c in df.columns]
-    per_run_df = df[per_run_cols].sort_values(["model", "seed"])
-    per_run_csv = out / "summary.csv"
-    per_run_df.to_csv(per_run_csv, index=False)
-    print(f"\nPer-run summary written to {per_run_csv}")
-    print(per_run_df.to_string(index=False))
-
-    # Aggregated by model.
-    numeric_cols = [
-        "params", "macs", "size_mb", "latency_median_ms", "peak_ram_mb",
-        "best_val_accuracy",
-        "test_mIoU", "test_dice_mean", "test_pixel_acc", "test_boundary_f1",
-        "test_mAP@0.3", "test_mAP@0.5", "test_mAP@0.7", "test_mAP_mean",
-        "total_training_time_sec",
-    ]
-    numeric_cols = [c for c in numeric_cols if c in df.columns]
-    rows = []
-    for model, grp in df.groupby("model"):
-        row = {"model": model, "num_seeds": len(grp)}
-        for c in numeric_cols:
-            row[f"{c}_mean"] = round(float(grp[c].mean()), 4)
-            if len(grp) > 1:
-                row[f"{c}_std"] = round(float(grp[c].std()), 4)
-        rows.append(row)
-    agg_df = pd.DataFrame(rows).sort_values("test_mIoU_mean", ascending=False)
-    agg_csv = out / "summary_by_model.csv"
-    agg_df.to_csv(agg_csv, index=False)
-    print(f"\nAggregated summary written to {agg_csv}")
-
-    # Markdown leaderboard.
-    leaderboard_path = out / "leaderboard.md"
-    with open(leaderboard_path, "w") as f:
-        f.write("# Segmentation Benchmark Leaderboard\n\n")
-        f.write(f"Generated: {datetime.now().isoformat(timespec='seconds')}\n\n")
-        f.write(f"Runs: {len(df)} | Models: {df['model'].nunique()} | ")
-        f.write(f"Seeds per model: {df.groupby('model').size().max()}\n\n")
-        f.write("Sorted by test mIoU (mean across seeds).\n\n")
-        f.write("| Rank | Model | Params | MACs | mIoU | Dice | Pixel Acc | Boundary F1 | mAP@0.5 | Latency (ms) | Size (MB) |\n")
-        f.write("|------|-------|--------|------|------|------|-----------|-------------|---------|--------------|-----------|\n")
-        for rank, (_, r) in enumerate(agg_df.iterrows(), 1):
-            params = int(r["params_mean"]) if "params_mean" in r else 0
-            macs = int(r["macs_mean"]) if "macs_mean" in r and r["macs_mean"] == r["macs_mean"] else None
-            macs_str = f"{macs:,}" if macs else "N/A"
-
-            def fmt(key):
-                mean = r.get(f"{key}_mean")
-                std = r.get(f"{key}_std")
-                if mean is None or mean != mean:
-                    return "N/A"
-                if std is not None and std == std:
-                    return f"{mean:.3f} ± {std:.3f}"
-                return f"{mean:.3f}"
-
-            f.write(
-                f"| {rank} | {r['model']} | {params:,} | {macs_str} | "
-                f"{fmt('test_mIoU')} | {fmt('test_dice_mean')} | "
-                f"{fmt('test_pixel_acc')} | {fmt('test_boundary_f1')} | "
-                f"{fmt('test_mAP@0.5')} | "
-                f"{fmt('latency_median_ms')} | {fmt('size_mb')} |\n"
-            )
-        f.write("\n")
-    print(f"Leaderboard written to {leaderboard_path}")
+    _aggregate_results(output_dir, SEGMENTATION_SPEC)
 
 
 def main() -> int:

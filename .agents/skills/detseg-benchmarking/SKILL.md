@@ -36,7 +36,7 @@ The cross-task aggregator writes combined outputs to `detseg_output_combined/`.
 ## Benchmark Matrix
 
 - Default detection set: `fcn1d`, `resnet1d`, `inception1d`, `tcn1d`.
-- Default segmentation set: `phasenet`, `ecg_delnet`, `ed_tcn`, `ms_tcn`.
+- Default segmentation set: `phasenet`, `ecg_delnet`, `ed_tcn`, `ms_tcn`, `patchtst`, `swin1d`.
 - Seeds commonly include `42`, `123`, and `7`.
 - Use `--skip-existing`, `--aggregate-only`, or `--dry-run` where available before expensive runs.
 

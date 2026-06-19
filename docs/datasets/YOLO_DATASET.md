@@ -1,5 +1,11 @@
 # 1D YOLO Dataset for Particle Event Detection
 
+> Dataset status note: after the 2026-05-06 integrity audit, `yolo_dataset_v3`
+> is the trusted single-segment dataset for new benchmark work. The historical
+> `yolo_dataset` remains structurally readable but is legacy: its YAML counts
+> are stale relative to files on disk and it lacks full provenance metadata.
+> See `DATASET_STATUS.md` before using generated counts in reports.
+
 ## Overview
 
 `generate_yolo_dataset.py` builds a YOLO-style dataset from raw OFI (Optical Feedback Interferometry) signals. Each 1D signal is annotated with **event boundaries** (where particle bursts occur) and **class labels** (particle size). This enables training a 1D detection model that both localizes and classifies particle events.

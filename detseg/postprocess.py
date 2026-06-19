@@ -1,11 +1,12 @@
 """Post-training enrichment: latency scaling + quantisation on a trained run.
 
-``train_detection.py`` already logs a *single-point* latency (median ms,
-measured on CPU) and state-dict size. The Phase-3 plots (``latency_scaling``,
-``quantization_degradation``, ``pareto_map_vs_latency_embedded``) however
-need per-length measurements and INT8 stats. This module provides a
-post-processing step that takes a finished run's JSON + its best
-checkpoint and merges the extra fields in-place:
+``train_detection.py`` and ``train_segmentation.py`` already log a
+*single-point* latency (median ms, measured on CPU) and state-dict size.
+The Phase-3 plots (``latency_scaling``, ``quantization_degradation``,
+``pareto_map_vs_latency_embedded``) however need per-length measurements
+and INT8 stats. This module provides a post-processing step that takes a
+finished run's JSON + its best checkpoint and merges the extra fields
+in-place:
 
 - ``embed/latency_median_ms_cpu``        — torch forward on desktop CPU
 - ``embed/latency_median_ms_cuda``       — torch forward on CUDA (if available)
@@ -22,7 +23,7 @@ enrichment keys but does not touch the training-side metrics.
 Usage::
 
     python -m detseg.postprocess --runs-dir detseg_output/runs \\
-        --output-dir detseg_output --data-dir yolo_dataset
+        --output-dir detseg_output --data-dir yolo_dataset_v3
 """
 
 from __future__ import annotations
@@ -38,7 +39,12 @@ from typing import Iterable
 import torch
 
 from detseg.latency_bench import benchmark_onnx, benchmark_torch, scaling_benchmark
-from detseg.models import build_detector, scale_to_budget
+from detseg.models import (
+    build_detector,
+    build_segmenter,
+    scale_segmenter_to_budget,
+    scale_to_budget,
+)
 from detseg.quantize import quantize_dynamic_pytorch
 
 _SUPPORTS_FINAL_STRIDE = {"fcn1d", "inception1d", "tcn1d", "conv1d_gap"}
@@ -47,17 +53,44 @@ _SUPPORTS_FINAL_STRIDE = {"fcn1d", "inception1d", "tcn1d", "conv1d_gap"}
 # ----------------------------------------------------------------------
 # Model re-instantiation from a training-side JSON
 # ----------------------------------------------------------------------
-def rebuild_model(rec: dict, *, num_classes: int = 3) -> torch.nn.Module:
-    """Reconstruct a detector matching a finished run from its JSON fields.
+def _segmentation_kwargs(rec: dict) -> dict:
+    model = rec.get("model")
+    if model == "ecg_delnet":
+        return {
+            "depth": int(rec.get("seg_depth", 4)),
+            "base_width": int(rec.get("seg_width", 16)),
+        }
+    return {}
 
-    Requires ``backbone``, ``head`` and (for DETR) ``num_queries``. Honours
-    ``param_budget`` if present so the rebuilt model has the same
-    parameter count as the one that was trained.
+
+def rebuild_model(rec: dict, *, num_classes: int | None = None) -> torch.nn.Module:
+    """Reconstruct a detector or segmenter matching a finished run JSON.
+
+    Detection records require ``backbone`` and ``head``. Segmentation records
+    require ``model``. Both paths honour ``param_budget`` when present so the
+    rebuilt module matches the checkpoint shapes.
     """
+    task = rec.get("task", "detection")
+    if task == "segmentation":
+        model_name = rec["model"]
+        seg_num_classes = int(num_classes or rec.get("num_classes", 4) or 4)
+        kwargs = _segmentation_kwargs(rec)
+        param_budget = rec.get("param_budget")
+        if param_budget is not None:
+            model, _info = scale_segmenter_to_budget(
+                model_name,
+                target_params=int(param_budget),
+                tolerance=float(rec.get("param_budget_tolerance", 0.2)),
+                extra_kwargs={"num_classes": seg_num_classes, **kwargs},
+            )
+            return model
+        return build_segmenter(model_name, num_classes=seg_num_classes, **kwargs)
+
     backbone = rec["backbone"]
     head = rec.get("head", "yolo")
     num_queries = int(rec.get("num_queries", 30) or 30)
     param_budget = rec.get("param_budget")
+    det_num_classes = int(num_classes or rec.get("num_classes", 3) or 3)
 
     backbone_kwargs = (
         {"final_stride": int(rec.get("final_stride", 32))}
@@ -70,11 +103,11 @@ def rebuild_model(rec: dict, *, num_classes: int = 3) -> torch.nn.Module:
             tolerance=0.2, extra_kwargs=backbone_kwargs,
         )
         return build_detector(
-            backbone, num_classes=num_classes, head=head,
+            backbone, num_classes=det_num_classes, head=head,
             num_queries=num_queries, backbone_instance=bb_module,
         )
     return build_detector(
-        backbone, num_classes=num_classes, head=head,
+        backbone, num_classes=det_num_classes, head=head,
         num_queries=num_queries, **backbone_kwargs,
     )
 
@@ -96,7 +129,7 @@ def measure_latency_targets(
     """Measure latency across deployment targets (median ms, batch 1).
 
     Produces the canonical ``embed/latency_median_ms_{target}`` keys defined
-    in ``.claude/rules/metrics-conventions.md``:
+    in ``AGENTS.md` and `.agents/skills/detseg-metrics/SKILL.md``:
 
     - ``embed/latency_median_ms_cpu``      — torch CPU (always)
     - ``embed/latency_median_ms_cuda``     — torch CUDA (when available)
@@ -319,7 +352,11 @@ def postprocess_run(
     t0 = time.time()
 
     # Rebuild + load.
-    model_fp32 = rebuild_model(rec, num_classes=int(rec.get("num_classes", 3)))
+    task = rec.get("task", "detection")
+    default_classes = 4 if task == "segmentation" else 3
+    num_classes = int(rec.get("num_classes", default_classes) or default_classes)
+
+    model_fp32 = rebuild_model(rec, num_classes=num_classes)
     load_checkpoint_into(model_fp32, ckpt_path)
 
     # --- latency targets (cpu + cuda) -------------------------------------
@@ -339,7 +376,7 @@ def postprocess_run(
         print(f"    [warn] scaling failed: {e}")
 
     # --- quantisation size -----------------------------------------------
-    model_for_quant = rebuild_model(rec, num_classes=int(rec.get("num_classes", 3)))
+    model_for_quant = rebuild_model(rec, num_classes=num_classes)
     load_checkpoint_into(model_for_quant, ckpt_path)
     quant_size = measure_quantisation_size(model_for_quant)
     rec.update(quant_size)
@@ -347,7 +384,10 @@ def postprocess_run(
 
     # --- DeltaAP (optional, slow) -----------------------------------------
     if with_deltaap:
-        if data_dir is None:
+        if task == "segmentation":
+            print("    [warn] DeltaAP skipped for segmentation runs")
+            rec["embed/DeltaAP_quant@0.5"] = None
+        elif data_dir is None:
             print("    [warn] --with-deltaap requires --data-dir; skipping")
         else:
             try:
@@ -374,7 +414,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Directory of training-side JSON files to enrich.")
     p.add_argument("--output-dir", type=str, required=True,
                    help="Directory holding {run_tag}_best.pth checkpoints.")
-    p.add_argument("--data-dir", type=str, default="yolo_dataset",
+    p.add_argument("--data-dir", type=str, default="yolo_dataset_v3",
                    help="YOLO dataset root (only needed with --with-deltaap).")
     p.add_argument("--with-deltaap", action="store_true",
                    help="Also compute FP32 vs INT8 mAP@0.5 drop. Slow.")

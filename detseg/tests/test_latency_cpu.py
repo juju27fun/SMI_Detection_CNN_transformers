@@ -1,6 +1,6 @@
 """Regression test: latency benchmark runs on CPU and reports a sane device.
 
-The convention (see ``.claude/rules/metrics-conventions.md``) is that the
+The convention (see ``AGENTS.md` and `.agents/skills/detseg-metrics/SKILL.md``) is that the
 canonical bare key ``latency_median_ms`` is always measured on torch CPU,
 single-thread, batch=1. ``benchmark_torch`` is the primitive used by both
 ``train_detection.py`` (single-point latency, via ``measure_inference_latency``)

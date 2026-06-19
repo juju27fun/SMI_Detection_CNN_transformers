@@ -16,6 +16,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib import patches
 from matplotlib.lines import Line2D
 import numpy as np
@@ -45,7 +46,7 @@ def parse_args() -> argparse.Namespace:
                    help="Training run JSON, e.g. detseg_output/runs/<run_tag>.json.")
     p.add_argument("--checkpoint", required=True, type=Path,
                    help="Detector checkpoint, e.g. detseg_output/<run_tag>_best.pth.")
-    p.add_argument("--data-dir", default=Path("yolo_dataset"), type=Path,
+    p.add_argument("--data-dir", default=Path("yolo_dataset_v3"), type=Path,
                    help="YOLO dataset root containing train/val/test splits.")
     p.add_argument("--split", default="test", choices=("train", "val", "test"),
                    help="Dataset split to visualize.")
@@ -63,6 +64,10 @@ def parse_args() -> argparse.Namespace:
                    help="Maximum decoded predictions per signal.")
     p.add_argument("--output-file", default=Path("visualizations/predictions.png"), type=Path,
                    help="Output image path.")
+    p.add_argument("--samples-per-page", default=6, type=int,
+                   help="Samples per page for PDF output. Ignored for non-PDF outputs.")
+    p.add_argument("--page-title-prefix", default=None,
+                   help="Optional title prefix for PDF pages, e.g. run tag or sweep name.")
     p.add_argument("--device", default=None,
                    help="Device: cpu, cuda, or omitted for cuda-if-available.")
     p.add_argument("--x-axis", default="samples", choices=("samples", "ms"),
@@ -93,15 +98,15 @@ def load_visualization_checkpoint(
         ) from exc
 
 
-def load_dataset_metadata(data_dir: Path) -> tuple[list[str], float | None]:
-    """Return class names and sampling frequency from dataset.yaml when present."""
+def load_dataset_metadata(data_dir: Path) -> tuple[list[str], float | None, dict]:
+    """Return class names, sampling frequency, and raw dataset metadata."""
     yaml_path = data_dir / "dataset.yaml"
     if not yaml_path.exists():
-        return DEFAULT_CLASS_NAMES, None
+        return DEFAULT_CLASS_NAMES, None, {}
     try:
         import yaml
     except ImportError:
-        return DEFAULT_CLASS_NAMES, None
+        return DEFAULT_CLASS_NAMES, None, {}
 
     with yaml_path.open("r") as f:
         meta = yaml.safe_load(f) or {}
@@ -110,7 +115,24 @@ def load_dataset_metadata(data_dir: Path) -> tuple[list[str], float | None]:
         names = [names[k] for k in sorted(names)]
     names = [str(n) for n in names] if names else DEFAULT_CLASS_NAMES
     fs = meta.get("sampling_frequency_hz")
-    return names, float(fs) if fs is not None else None
+    return names, float(fs) if fs is not None else None, meta
+
+
+def dataset_preprocessing_summary(meta: dict, *, normalize: bool) -> str:
+    generation = meta.get("generation_params") if isinstance(meta, dict) else {}
+    generation = generation if isinstance(generation, dict) else {}
+    post_band = generation.get("post_concat_bandpass")
+    parts = [f"normalize={'zscore' if normalize else 'off'}"]
+    if isinstance(post_band, dict) and post_band.get("enabled"):
+        low = float(post_band.get("low_hz", 0.0))
+        high = float(post_band.get("high_hz", 0.0))
+        order = int(post_band.get("order", 0) or 0)
+        parts.append(f"post-concat bandpass={low/1000:.0f}-{high/1000:.0f} kHz")
+        if order:
+            parts.append(f"order={order}")
+    else:
+        parts.append("post-concat bandpass=off")
+    return " | ".join(parts)
 
 
 def infer_decim_segment_length(data_dir: Path, native_length: int) -> int | None:
@@ -402,10 +424,110 @@ def collect_samples_and_predictions(
     return rows
 
 
+def render_samples_figure(
+    samples: Sequence[dict],
+    *,
+    class_names: Sequence[str],
+    x_axis: str,
+    sampling_frequency_hz: float | None,
+    preprocessing_summary: str,
+    page_title: str | None = None,
+) -> plt.Figure:
+    n_cols = 2
+    n_rows = int(np.ceil(len(samples) / n_cols))
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(14, 3.2 * n_rows), squeeze=False)
+    axes_flat = axes.flatten()
+
+    for ax, sample in zip(axes_flat, samples):
+        title = (
+            f"{sample['filename']} | "
+            f"GT: {len(sample['ground_truth'])} | Pred: {len(sample['predictions'])}"
+        )
+        plot_signal(
+            ax,
+            sample["signal"],
+            sample["ground_truth"],
+            sample["predictions"],
+            title=title,
+            class_names=class_names,
+            x_axis=x_axis,
+            sampling_frequency_hz=sampling_frequency_hz,
+        )
+    for ax in axes_flat[len(samples):]:
+        ax.set_visible(False)
+
+    custom_lines = [
+        Line2D([0], [0], color="#1f77b4", linewidth=1.5, label="Signal"),
+        Line2D([0], [0], color="green", linewidth=2, label="Ground truth", alpha=0.7),
+        Line2D([0], [0], color="red", linewidth=2, label="Prediction", alpha=0.7),
+    ]
+    fig.legend(handles=custom_lines, loc="upper right", fontsize=9)
+    suptitle = preprocessing_summary
+    if page_title:
+        suptitle = f"{page_title} | {suptitle}"
+    fig.suptitle(suptitle, fontsize=10)
+    fig.tight_layout(rect=(0, 0, 1, 0.975))
+    return fig
+
+
+def write_visualization_output(
+    samples: Sequence[dict],
+    *,
+    output_file: Path,
+    samples_per_page: int,
+    page_title_prefix: str | None,
+    class_names: Sequence[str],
+    x_axis: str,
+    sampling_frequency_hz: float | None,
+    preprocessing_summary: str,
+) -> None:
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    if output_file.suffix.lower() != ".pdf":
+        fig = render_samples_figure(
+            samples,
+            class_names=class_names,
+            x_axis=x_axis,
+            sampling_frequency_hz=sampling_frequency_hz,
+            preprocessing_summary=preprocessing_summary,
+        )
+        fig.savefig(output_file, dpi=150, bbox_inches="tight")
+        plt.close(fig)
+        print(f"Saved visualization to {output_file}")
+        return
+
+    if samples_per_page <= 0:
+        raise ValueError("--samples-per-page must be positive for PDF output.")
+    page_count = int(np.ceil(len(samples) / samples_per_page))
+    with PdfPages(output_file) as pdf:
+        for page_idx, start in enumerate(range(0, len(samples), samples_per_page), start=1):
+            page_samples = samples[start:start + samples_per_page]
+            page_title = f"page {page_idx}/{page_count}"
+            if page_title_prefix:
+                page_title = f"{page_title_prefix} | {page_title}"
+            fig = render_samples_figure(
+                page_samples,
+                class_names=class_names,
+                x_axis=x_axis,
+                sampling_frequency_hz=sampling_frequency_hz,
+                preprocessing_summary=preprocessing_summary,
+                page_title=page_title,
+            )
+            pdf.savefig(fig, bbox_inches="tight")
+            plt.close(fig)
+    print(
+        f"Saved visualization to {output_file} "
+        f"({len(samples)} samples, {page_count} pages)"
+    )
+
+
 def main() -> None:
     args = parse_args()
+    if args.n_samples <= 0:
+        raise ValueError("--n-samples must be positive.")
+    if args.output_file.suffix.lower() == ".pdf" and args.samples_per_page <= 0:
+        raise ValueError("--samples-per-page must be positive for PDF output.")
     rec = load_run_record(args.run_json)
-    class_names, sampling_frequency_hz = load_dataset_metadata(args.data_dir)
+    class_names, sampling_frequency_hz, dataset_meta = load_dataset_metadata(args.data_dir)
     decim_transform, fs_divisor = build_visualization_transform(rec, args.data_dir)
     if sampling_frequency_hz is not None:
         sampling_frequency_hz = sampling_frequency_hz / fs_divisor
@@ -450,40 +572,18 @@ def main() -> None:
     if not samples:
         raise RuntimeError("No samples selected for visualization.")
 
-    n_cols = 2
-    n_rows = int(np.ceil(len(samples) / n_cols))
-    fig, axes = plt.subplots(n_rows, n_cols, figsize=(14, 3.2 * n_rows), squeeze=False)
-    axes_flat = axes.flatten()
-
-    for ax, sample in zip(axes_flat, samples):
-        title = (
-            f"{sample['filename']} | "
-            f"GT: {len(sample['ground_truth'])} | Pred: {len(sample['predictions'])}"
-        )
-        plot_signal(
-            ax,
-            sample["signal"],
-            sample["ground_truth"],
-            sample["predictions"],
-            title=title,
-            class_names=class_names,
-            x_axis=args.x_axis,
-            sampling_frequency_hz=sampling_frequency_hz,
-        )
-    for ax in axes_flat[len(samples):]:
-        ax.set_visible(False)
-
-    custom_lines = [
-        Line2D([0], [0], color="#1f77b4", linewidth=1.5, label="Signal"),
-        Line2D([0], [0], color="green", linewidth=2, label="Ground truth", alpha=0.7),
-        Line2D([0], [0], color="red", linewidth=2, label="Prediction", alpha=0.7),
-    ]
-    fig.legend(handles=custom_lines, loc="upper right", fontsize=9)
-    fig.tight_layout()
-    args.output_file.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(args.output_file, dpi=150, bbox_inches="tight")
-    plt.close(fig)
-    print(f"Saved visualization to {args.output_file}")
+    write_visualization_output(
+        samples,
+        output_file=args.output_file,
+        samples_per_page=args.samples_per_page,
+        page_title_prefix=args.page_title_prefix,
+        class_names=class_names,
+        x_axis=args.x_axis,
+        sampling_frequency_hz=sampling_frequency_hz,
+        preprocessing_summary=dataset_preprocessing_summary(
+            dataset_meta, normalize=args.normalize
+        ),
+    )
 
 
 if __name__ == "__main__":

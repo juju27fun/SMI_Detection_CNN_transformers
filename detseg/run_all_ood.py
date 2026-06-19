@@ -37,7 +37,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Directory containing detection *_best.pth checkpoints.")
     p.add_argument("--segmentation-dir", type=str, default="detseg_output_seg",
                    help="Directory containing segmentation *_best.pth checkpoints.")
-    p.add_argument("--data-dir", type=str, default="yolo_dataset")
+    p.add_argument("--data-dir", type=str, default="yolo_dataset_v3")
     p.add_argument("--split", type=str, default="test", choices=["test", "val"])
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--num-workers", type=int, default=2)

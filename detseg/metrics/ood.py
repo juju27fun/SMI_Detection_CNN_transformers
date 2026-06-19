@@ -2,7 +2,7 @@
 
 Implements two model-side score extractors and a generic AUROC / FPR@95 /
 AUPR computation, all aligned with the `noise_ood/*` keys in
-`.claude/rules/metrics-conventions.md`.
+`AGENTS.md` and `.agents/skills/detseg-metrics/SKILL.md`.
 
 Two OOD methods are supported (both reference-grade and adapted from
 `P0/train4classes.py`):

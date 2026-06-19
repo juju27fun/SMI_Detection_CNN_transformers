@@ -145,6 +145,7 @@ class Yolo1DLoss(nn.Module):
         lambda_cls: float = 0.5,
         lambda_box: float = 5.0,
         pos_weight: float | None = None,
+        class_weights: torch.Tensor | None = None,
     ):
         super().__init__()
         self.num_classes = num_classes
@@ -152,6 +153,14 @@ class Yolo1DLoss(nn.Module):
         self.lambda_cls = lambda_cls
         self.lambda_box = lambda_box
         self.pos_weight = pos_weight
+        if class_weights is not None:
+            class_weights = torch.as_tensor(class_weights, dtype=torch.float32)
+            if class_weights.numel() != num_classes:
+                raise ValueError(
+                    f"class_weights must have {num_classes} values, "
+                    f"got {class_weights.numel()}"
+                )
+        self.register_buffer("class_weights", class_weights)
 
     def forward(
         self,
@@ -191,7 +200,9 @@ class Yolo1DLoss(nn.Module):
             pos_l = pos_idx[:, 1]
             cls_logit_pos = cls_logit[pos_b, :, pos_l]
             cls_target_pos = encoded.cls[pos_b, pos_l]
-            cls_loss = F.cross_entropy(cls_logit_pos, cls_target_pos)
+            cls_loss = F.cross_entropy(
+                cls_logit_pos, cls_target_pos, weight=self.class_weights
+            )
 
             # ── Box regression via 1D IoU ─────────────────────────────
             cx_pos = torch.sigmoid(cx_logit[pos_b, pos_l])           # [0,1]

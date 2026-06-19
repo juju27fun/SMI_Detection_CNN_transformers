@@ -43,20 +43,26 @@
 - Detection classes: `2um`, `4um`, `10um`.
 - Segmentation classes: `background`, `2um`, `4um`, `10um`.
 - Detection backbones include `fcn1d`, `resnet1d`, `inception1d`, `tcn1d`, and later enrichment models when present.
-- Segmentation models include `phasenet`, `ecg_delnet`, `ed_tcn`, and `ms_tcn`.
+- Segmentation models include `phasenet`, `ecg_delnet`, `ed_tcn`, `ms_tcn`, `patchtst`, and `swin1d`.
 
 ## Commands
 
 - Detection single run:
-  `python -m detseg.train_detection --backbone fcn1d --epochs 50 --batch-size 32 --lr 2e-3 --seed 42 --run-id run42 --data-dir yolo_dataset --output-dir detseg_output --wandb-offline`
+  `python -m detseg.train_detection --backbone fcn1d --epochs 50 --batch-size 32 --lr 2e-3 --seed 42 --run-id run42 --data-dir yolo_dataset_v3 --output-dir detseg_output --wandb-offline`
 - Segmentation single run:
-  `python -m detseg.train_segmentation --model phasenet --epochs 50 --batch-size 32 --lr 2e-3 --seed 42 --run-id run42 --data-dir yolo_dataset --output-dir detseg_output_seg --wandb-offline`
+  `python -m detseg.train_segmentation --model phasenet --epochs 50 --batch-size 32 --lr 2e-3 --seed 42 --run-id run42 --data-dir yolo_dataset_v3 --output-dir detseg_output_seg --wandb-offline`
 - Detection benchmark:
   `python -m detseg.run_all_detection --backbones fcn1d,resnet1d,inception1d,tcn1d --seeds 42,123,7 --epochs 50 --output-dir detseg_output --wandb-offline`
 - Segmentation benchmark:
-  `python -m detseg.run_all_segmentation --models phasenet,ecg_delnet,ed_tcn,ms_tcn --seeds 42,123,7 --epochs 50 --output-dir detseg_output_seg --wandb-offline`
+  `python -m detseg.run_all_segmentation --models phasenet,ecg_delnet,ed_tcn,ms_tcn,patchtst,swin1d --seeds 42,123,7 --epochs 50 --output-dir detseg_output_seg --wandb-offline`
+- Matched-budget segmentation benchmark:
+  `python -m detseg.run_all_segmentation --models phasenet,ecg_delnet,ed_tcn,ms_tcn,patchtst,swin1d --seeds 42,123,7 --epochs 50 --param-budget 2000000 --skip-macs --output-dir detseg_output_seg --wandb-offline`
 - OOD for all checkpoints:
   `python -m detseg.run_all_ood --detection-dir detseg_output --segmentation-dir detseg_output_seg`
+- Dataset metadata/count audit:
+  `python -m detseg.audit_dataset --data-dir yolo_dataset_v3 --strict`
+- Long-sequence integrity audit:
+  `python -m detseg.audit_long_sequence --data-dir yolo_dataset_long_smoke --strict`
 - Cross-task aggregation:
   `python -m detseg.aggregate_leaderboard --detection-dir detseg_output --segmentation-dir detseg_output_seg --output-dir detseg_output_combined`
 - Publication figures:

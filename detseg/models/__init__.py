@@ -9,12 +9,13 @@ from detseg.models.families import (
     family_of,
 )
 from detseg.models.scale_to_budget import BUDGETS, scale_to_budget
-from detseg.models.segmenters import build_segmenter
+from detseg.models.segmenters import build_segmenter, scale_segmenter_to_budget
 
 __all__ = [
     "Detector1D",
     "build_detector",
     "build_segmenter",
+    "scale_segmenter_to_budget",
     "scale_to_budget",
     "BUDGETS",
     "BACKBONE_FAMILY",

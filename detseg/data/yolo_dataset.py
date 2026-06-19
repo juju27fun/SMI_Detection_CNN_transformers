@@ -18,6 +18,9 @@ import torch
 from torch.utils.data import Dataset
 
 
+_DATASET_METADATA_WARNED: set[Path] = set()
+
+
 def _load_label_file(path: str) -> np.ndarray:
     """Return a (K, 3) float32 array of `[class_id, center, width]` rows.
 
@@ -41,6 +44,105 @@ def _load_label_file(path: str) -> np.ndarray:
     if not rows:
         return np.zeros((0, 3), dtype=np.float32)
     return np.asarray(rows, dtype=np.float32)
+
+
+def _dataset_root_from_split(root: Path) -> Path:
+    if (root / "dataset.yaml").is_file():
+        return root
+    if (
+        root.name in {"train", "val", "test"}
+        and (root.parent / "dataset.yaml").is_file()
+    ):
+        return root.parent
+    return root
+
+
+def _extract_count(value) -> int | None:
+    if isinstance(value, int):
+        return value
+    if not isinstance(value, dict):
+        return None
+
+    for key in ("total", "count", "n", "num_samples", "samples", "files"):
+        count = value.get(key)
+        if isinstance(count, int):
+            return count
+
+    for key in ("counts", "class_counts", "actual_counts"):
+        counts = value.get(key)
+        if isinstance(counts, dict):
+            numeric = [v for v in counts.values() if isinstance(v, int)]
+            if numeric and len(numeric) == len(counts):
+                return int(sum(numeric))
+
+    numeric = [v for v in value.values() if isinstance(v, int)]
+    if numeric and len(numeric) == len(value):
+        return int(sum(numeric))
+    return None
+
+
+def _warn_if_metadata_legacy_or_stale(split_root: Path, n_signal_files: int) -> None:
+    dataset_root = _dataset_root_from_split(split_root)
+    yaml_path = dataset_root / "dataset.yaml"
+    if not yaml_path.is_file():
+        return
+
+    try:
+        cache_key = dataset_root.resolve()
+    except OSError:
+        cache_key = dataset_root
+    if cache_key in _DATASET_METADATA_WARNED:
+        return
+    _DATASET_METADATA_WARNED.add(cache_key)
+
+    try:
+        import yaml
+    except ImportError:
+        warnings.warn(
+            f"{dataset_root}: dataset.yaml exists but PyYAML is unavailable; "
+            "legacy metadata checks were skipped.",
+            stacklevel=3,
+        )
+        return
+
+    try:
+        with yaml_path.open("r") as f:
+            meta = yaml.safe_load(f) or {}
+    except Exception as exc:
+        warnings.warn(
+            f"{dataset_root}: could not parse dataset.yaml for legacy metadata "
+            f"checks ({exc}).",
+            stacklevel=3,
+        )
+        return
+
+    if not isinstance(meta, dict):
+        return
+
+    issues: list[str] = []
+    if "generation_params" not in meta:
+        issues.append("missing generation_params")
+    if "audit_results" not in meta:
+        issues.append("missing audit_results")
+
+    split = split_root.name if split_root.name in {"train", "val", "test"} else None
+    splits = meta.get("splits")
+    if split and isinstance(splits, dict):
+        expected = _extract_count(splits.get(split))
+        if expected is not None and expected != n_signal_files:
+            issues.append(
+                f"dataset.yaml split count for {split} is {expected}, "
+                f"actual signals/*.npy count is {n_signal_files}"
+            )
+
+    if issues:
+        warnings.warn(
+            f"{dataset_root}: legacy/stale dataset metadata detected: "
+            + "; ".join(issues)
+            + ". This is non-fatal, but prefer an audited canonical dataset "
+              "for new workflows or regenerate/audit this dataset.",
+            stacklevel=3,
+        )
 
 
 class YoloSignalDataset(Dataset):
@@ -98,6 +200,7 @@ class YoloSignalDataset(Dataset):
         self.signal_files = sorted(self.signals_dir.glob("*.npy"))
         if not self.signal_files:
             raise RuntimeError(f"No .npy files found in {self.signals_dir}")
+        _warn_if_metadata_legacy_or_stale(self.root, len(self.signal_files))
 
         self.normalize = normalize
         self.augment = augment

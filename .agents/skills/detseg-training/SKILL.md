@@ -20,6 +20,7 @@ Use this skill when editing `detseg/train_detection.py`, `detseg/train_segmentat
 
 - Entry point: `python -m detseg.train_segmentation`.
 - Model construction: `build_segmenter(model, num_classes=4, ...)`.
+- Matched-capacity construction: `scale_segmenter_to_budget(model, target_params=...)`.
 - Loss: `SegLoss` with cross-entropy, Dice, and optional T-MSE.
 - Validation metric: `val/accuracy = val/mIoU`.
 - Cross-task mAP is computed by converting masks to intervals with `mask_to_intervals()`.
@@ -37,6 +38,7 @@ Use this skill when editing `detseg/train_detection.py`, `detseg/train_segmentat
 - Preserve helpers for MACs, inference latency, peak RAM, and model size.
 - Canonical latency is CPU, single-thread, batch size 1, with warmup and repeated runs.
 - Log median and p95 latency when available.
+- Transformer segmenters on long inputs may skip MACs in `auto` mode; use `--macs-mode off` for smoke runs.
 
 ## Validation
 

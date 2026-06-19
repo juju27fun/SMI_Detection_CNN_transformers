@@ -5,7 +5,7 @@ Loads a `*_best.pth` checkpoint produced by `train_detection.py` or
 and out-of-distribution samples by filename prefix, runs the OOD pipeline
 (`compute_ood_scores_*` + `evaluate_ood`), and writes a JSON beside the
 checkpoint with `noise_ood/*` keys following
-`.claude/rules/metrics-conventions.md`.
+`AGENTS.md` and `.agents/skills/detseg-metrics/SKILL.md`.
 
 The training scripts currently save plain `state_dict` files (no wrapping
 metadata). The model + task are inferred from the checkpoint filename
@@ -24,7 +24,7 @@ Usage
     python -m detseg.run_ood \
         --checkpoint detseg_output/fcn1d-detection-seed42-run42_best.pth \
         --task detection \
-        --data-dir yolo_dataset \
+        --data-dir yolo_dataset_v3 \
         --split test
 """
 
@@ -55,7 +55,10 @@ DETECTION_BACKBONES = {
     "fcn1d", "resnet1d", "inception1d", "tcn1d",
     "swin1d", "conv1d_gap", "convnext1d",
 }
-SEGMENTATION_MODELS = {"phasenet", "ecg_delnet", "ed_tcn", "ms_tcn"}
+SEGMENTATION_MODELS = {
+    "phasenet", "ecg_delnet", "ed_tcn", "ms_tcn",
+    "patchtst", "swin1d", "swin",
+}
 DETECTION_NUM_CLASSES = 3
 SEGMENTATION_NUM_CLASSES = 4
 
@@ -186,7 +189,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Segmentation model name (overrides filename parse).")
     p.add_argument("--seed", type=int, default=None,
                    help="Seed value to record in the JSON (overrides filename parse).")
-    p.add_argument("--data-dir", type=str, default="yolo_dataset")
+    p.add_argument("--data-dir", type=str, default="yolo_dataset_v3")
     p.add_argument("--split", type=str, default="test", choices=["test", "val"])
     p.add_argument("--noise-prefix", type=str, default="noise_test_",
                    help="Filename prefix that marks OOD samples (default: 'noise_test_').")
@@ -322,7 +325,27 @@ def main():
             model = build_detector(model_name, num_classes=DETECTION_NUM_CLASSES, head=head)
         print(f"  head={head}  param_budget={param_budget}")
     else:
-        model = build_segmenter(model_name, num_classes=SEGMENTATION_NUM_CLASSES)
+        meta = _read_sibling_run_meta(ckpt_path, args.runs_dir)
+        param_budget = args.param_budget if args.param_budget is not None else meta.get("param_budget")
+        seg_kwargs = {}
+        if model_name == "ecg_delnet":
+            seg_kwargs = {
+                "depth": int(meta.get("seg_depth", 4)),
+                "base_width": int(meta.get("seg_width", 16)),
+            }
+        if param_budget is not None:
+            from detseg.models import scale_segmenter_to_budget
+            model, _info = scale_segmenter_to_budget(
+                model_name,
+                target_params=int(param_budget),
+                tolerance=float(meta.get("param_budget_tolerance", 0.2)),
+                extra_kwargs={"num_classes": SEGMENTATION_NUM_CLASSES, **seg_kwargs},
+            )
+        else:
+            model = build_segmenter(
+                model_name, num_classes=SEGMENTATION_NUM_CLASSES, **seg_kwargs,
+            )
+        print(f"  param_budget={param_budget}")
 
     state = torch.load(ckpt_path, map_location="cpu", weights_only=True)
     # Tolerate the future format where checkpoints become {"model_state": ...}.

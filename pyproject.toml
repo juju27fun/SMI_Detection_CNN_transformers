@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "p1-detseg"
+version = "0.1.0"
+description = "P1 1D detection and segmentation benchmark"
+requires-python = ">=3.10"
+dependencies = [
+    "matplotlib",
+    "numpy",
+    "pandas",
+    "PyYAML",
+    "scikit-learn",
+    "scipy",
+    "torch",
+    "wandb",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+onnx = ["onnx", "onnxruntime"]
+viz = ["bokeh", "streamlit"]
+revision = ["genanki"]
+
+[tool.setuptools.packages.find]
+include = ["detseg*"]
+
+[tool.pytest.ini_options]
+testpaths = ["detseg/tests"]
+python_files = ["test_*.py"]
+addopts = "-q"

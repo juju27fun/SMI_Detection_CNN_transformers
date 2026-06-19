@@ -35,6 +35,14 @@ Check each dataset root before trusting its results:
 Policy:
 
 - Missing `generation_params` means legacy/reproducibility risk.
+- Use `python -m detseg.audit_dataset --data-dir <dataset>` for a
+  non-destructive metadata/count audit. Use `--strict` before new benchmark
+  claims: stale YAML counts, missing provenance, or wide labels must fail
+  strict mode rather than being silently repaired.
+- Tune label-quality gates with `--wide-label-threshold`,
+  `--near-edge-threshold`, `--max-near-edge-frac`, and
+  `--min-tracking-pass-frac` when comparing candidate generated datasets
+  against the `yolo_dataset_v3` baseline.
 - YAML/file count mismatches must be reported before using dataset counts in
   papers, leaderboards, or W&B summaries.
 
@@ -148,6 +156,9 @@ Interpretation:
 - Correct labels do not imply good waveform integrity.
 - Hard joins and independent noise padding are waveform risks even when
   manifest reconstruction passes.
+- Use `python -m detseg.audit_long_sequence --data-dir <long_dataset>` for the
+  non-destructive long-sequence audit. Strict mode should fail on reconstruction
+  errors and on join/waveform metrics above the configured thresholds.
 
 ### 7. Preprocessing Fidelity Audit
 
@@ -163,9 +174,17 @@ For visualization, training, and post-hoc evaluation:
 Policy:
 
 - New long-sequence decimation runs should use chunk-wise filtering at the
-  source segment length.
+  source segment length. For the current Wave 4 full long dataset, this means
+  `dataset=yolo_dataset_long_wave4`, `native_length=65536`, and
+  `decim_segment_length=16384`.
+- New D>1 run JSONs should persist `dataset`, `native_length`,
+  `decim_factor`, `input_length`, and `decim_segment_length`.
 - Legacy run JSONs without `decim_segment_length` must be treated as global FFT
-  decimation unless proven otherwise.
+  decimation unless proven otherwise, and should be excluded from primary
+  long-sequence decimation leaderboards or clearly labeled legacy/global FFT.
+- Use `python -m detseg.preflight_data_gate --data-dir <dataset> --mode strict`
+  before expensive benchmark runs. Training entry points run this gate in
+  warning mode by default and can be made fail-fast with `--data-audit strict`.
 
 ## Iteration Loop
 

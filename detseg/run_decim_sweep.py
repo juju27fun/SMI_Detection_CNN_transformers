@@ -7,6 +7,12 @@ forwards ``--decim-factor`` / ``--native-length`` / ``--data-dir`` to the
 trainer. Tier semantics: tier=1 fixed (standard / clean) — no robustness
 matrix in this sweep.
 
+Dataset status note: after the 2026-05-07 Wave 5 integrity audit, historical
+long-sequence D>1 runs without ``decim_segment_length`` in their JSON metadata
+must be treated as legacy/global FFT decimation. New D>1 long-sequence runs
+should use ``yolo_dataset_long_wave4`` and record ``decim_segment_length=16384``
+or another audited source-segment length.
+
 After all runs finish (or ``--aggregate-only`` is set), loads every JSON
 in ``<output_dir>/runs/`` and writes:
   - ``summary.csv``                       — one row per (backbone, decim, seed)
@@ -34,11 +40,11 @@ Usage
 from __future__ import annotations
 
 import argparse
-import json
 import pathlib
 import subprocess
 import sys
-from datetime import datetime
+
+from detseg.benchmark_tables import aggregate_decim_results
 
 DEFAULT_BACKBONES = (
     "fcn1d", "resnet1d", "inception1d", "tcn1d", "conv1d_gap",
@@ -72,7 +78,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--decim-segment-length", type=int, default=None,
                    help="Optional source segment length forwarded to train_detection "
                         "for chunk-wise decimation. Omit to infer from dataset.yaml.")
-    p.add_argument("--data-dir", type=str, default="yolo_dataset_long")
+    p.add_argument("--data-dir", type=str, default="yolo_dataset_long_wave4",
+                   help="Long-sequence dataset root. Default is the Wave 4 "
+                        "validated dataset; pass yolo_dataset_long only for "
+                        "explicit legacy comparisons.")
+    p.add_argument("--data-audit", choices=["off", "warn", "strict"], default=None,
+                   help="Forward --data-audit to train_detection. Omit to use "
+                        "the trainer default warning preflight.")
+    p.add_argument("--data-audit-max-long-samples", type=int, default=None,
+                   help="Forward --data-audit-max-long-samples to train_detection.")
     p.add_argument("--output-dir", type=str, default="detseg_output_decim_long")
     p.add_argument("--amp", action="store_true",
                    help="Forward --amp to every launched run.")
@@ -125,6 +139,10 @@ def _run_one(backbone: str, head: str, decim: int, seed: int, args) -> int:
         cmd.extend(["--num-workers", str(args.num_workers)])
     if args.decim_segment_length is not None:
         cmd.extend(["--decim-segment-length", str(args.decim_segment_length)])
+    if args.data_audit is not None:
+        cmd.extend(["--data-audit", args.data_audit])
+    if args.data_audit_max_long_samples is not None:
+        cmd.extend(["--data-audit-max-long-samples", str(args.data_audit_max_long_samples)])
     if args.wandb_offline:
         cmd.append("--wandb-offline")
     if args.no_wandb:
@@ -140,113 +158,7 @@ def _run_one(backbone: str, head: str, decim: int, seed: int, args) -> int:
 
 
 def aggregate_results(output_dir: str) -> None:
-    """Load every JSON under <output_dir>/runs/ and emit summary + leaderboard.
-
-    The grouping key for the aggregated summary is (backbone, decim_factor)
-    so each row of summary_by_backbone_decim.csv is one (model, length)
-    point on the accuracy_vs_length curve.
-    """
-    import pandas as pd  # local import to avoid pandas cost on dry-run
-
-    out = pathlib.Path(output_dir)
-    runs_dir = out / "runs"
-    if not runs_dir.exists():
-        print(f"No runs directory at {runs_dir}, nothing to aggregate.")
-        return
-
-    records = []
-    for jf in sorted(runs_dir.glob("*.json")):
-        with open(jf) as f:
-            records.append(json.load(f))
-    if not records:
-        print("No JSON result files found.")
-        return
-
-    df = pd.DataFrame(records)
-    if "decim_factor" not in df.columns:
-        # Legacy run without the field — assume D=1.
-        df["decim_factor"] = 1
-    if "input_length" not in df.columns:
-        df["input_length"] = None
-
-    per_run_cols = [
-        "backbone", "head", "decim_factor", "input_length", "seed",
-        "params", "macs", "size_mb",
-        "latency_median_ms", "peak_ram_mb",
-        "best_val_accuracy", "best_epoch",
-        "test_mAP@0.3", "test_mAP@0.5", "test_mAP@0.7", "test_mAP_mean",
-        "total_training_time_sec",
-    ]
-    per_run_cols = [c for c in per_run_cols if c in df.columns]
-    per_run_df = df[per_run_cols].sort_values(
-        ["backbone", "decim_factor", "seed"])
-    per_run_csv = out / "summary.csv"
-    per_run_df.to_csv(per_run_csv, index=False)
-    print(f"\nPer-run summary written to {per_run_csv}")
-    print(per_run_df.to_string(index=False))
-
-    numeric_cols = [
-        "params", "macs", "size_mb", "latency_median_ms", "peak_ram_mb",
-        "best_val_accuracy",
-        "test_mAP@0.3", "test_mAP@0.5", "test_mAP@0.7", "test_mAP_mean",
-        "total_training_time_sec",
-    ]
-    numeric_cols = [c for c in numeric_cols if c in df.columns]
-
-    rows = []
-    for (backbone, decim), grp in df.groupby(["backbone", "decim_factor"]):
-        row = {
-            "backbone": backbone,
-            "decim_factor": int(decim),
-            "input_length": int(grp["input_length"].iloc[0])
-                if grp["input_length"].notna().any() else None,
-            "num_seeds": len(grp),
-        }
-        for c in numeric_cols:
-            row[f"{c}_mean"] = round(float(grp[c].mean()), 4)
-            if len(grp) > 1:
-                row[f"{c}_std"] = round(float(grp[c].std()), 4)
-        rows.append(row)
-    agg_df = pd.DataFrame(rows).sort_values(
-        ["backbone", "decim_factor"], ascending=[True, True])
-    agg_csv = out / "summary_by_backbone_decim.csv"
-    agg_df.to_csv(agg_csv, index=False)
-    print(f"\nAggregated summary written to {agg_csv}")
-
-    # Markdown leaderboard, ranked by best test mAP@0.5 across all (backbone, decim)
-    leaderboard_path = out / "leaderboard.md"
-    ranked = agg_df.sort_values("test_mAP@0.5_mean", ascending=False)
-    with open(leaderboard_path, "w") as f:
-        f.write("# Decim-Sweep Detection Leaderboard\n\n")
-        f.write(f"Generated: {datetime.now().isoformat(timespec='seconds')}\n\n")
-        f.write(f"Runs: {len(df)} | Backbones: {df['backbone'].nunique()} | ")
-        f.write(f"Decim factors: {sorted(df['decim_factor'].unique().tolist())}\n\n")
-        f.write("Sorted by test mAP@0.5 (mean across seeds).\n\n")
-        f.write("| Rank | Backbone | D | Input L | mAP@0.5 | mAP@0.3 | mAP@0.7 | "
-                "Latency (ms) | Size (MB) |\n")
-        f.write("|------|----------|---|---------|---------|---------|---------|"
-                "--------------|-----------|\n")
-
-        def _fmt(r, key):
-            mean = r.get(f"{key}_mean")
-            std = r.get(f"{key}_std")
-            if mean is None or mean != mean:
-                return "N/A"
-            if std is not None and std == std:
-                return f"{mean:.3f} ± {std:.3f}"
-            return f"{mean:.3f}"
-
-        for rank, (_, r) in enumerate(ranked.iterrows(), 1):
-            L = r.get("input_length")
-            L_str = f"{int(L):,}" if L is not None and L == L else "N/A"
-            f.write(
-                f"| {rank} | {r['backbone']} | {int(r['decim_factor'])} | "
-                f"{L_str} | {_fmt(r, 'test_mAP@0.5')} | {_fmt(r, 'test_mAP@0.3')} | "
-                f"{_fmt(r, 'test_mAP@0.7')} | {_fmt(r, 'latency_median_ms')} | "
-                f"{_fmt(r, 'size_mb')} |\n"
-            )
-        f.write("\n")
-    print(f"Leaderboard written to {leaderboard_path}")
+    aggregate_decim_results(output_dir)
 
 
 def main() -> int:
@@ -283,6 +195,13 @@ def main() -> int:
     print(f"  Epochs:    {args.epochs}")
     print(f"  Data:      {args.data_dir}")
     print(f"  Output:    {args.output_dir}")
+    if any(d > 1 for d in decims):
+        decim_mode = (
+            f"explicit chunk_length={args.decim_segment_length}"
+            if args.decim_segment_length is not None
+            else "infer chunk_length from dataset.yaml signal_lengths.source_segment"
+        )
+        print(f"  D>1 mode:  {decim_mode}")
 
     n_ok, n_fail, n_skip = 0, 0, 0
     for backbone in backbones:

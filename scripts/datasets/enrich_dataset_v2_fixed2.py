@@ -41,8 +41,11 @@ import numpy as np
 import yaml
 from scipy.signal import hilbert
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from generate_yolo_dataset import butter_bandpass_filter, FFT_calc
+P1_ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(P1_ROOT) not in sys.path:
+    sys.path.insert(0, str(P1_ROOT))
+
+from detseg.data.event_detection import FFT_calc, butter_bandpass_filter
 
 # Re-use the project plotting helpers so the audit figure follows the
 # same conventions as every other PDF in the paper.

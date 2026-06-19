@@ -20,8 +20,15 @@ from detseg.metrics import (
 )
 from detseg.models import build_detector, build_segmenter
 
-SEGMENTATION_MODELS = ["phasenet", "ecg_delnet", "ed_tcn", "ms_tcn"]
+SEGMENTATION_MODELS = ["phasenet", "ecg_delnet", "ed_tcn", "ms_tcn", "patchtst", "swin1d"]
 LENGTH = 16384
+TRANSFORMER_LENGTH = 1024
+
+
+def _length_for_segmenter(name: str) -> int:
+    if name in {"patchtst", "swin1d"}:
+        return TRANSFORMER_LENGTH
+    return LENGTH
 
 
 class _ListLoader:
@@ -83,8 +90,9 @@ def _smoke_segmentation_one(name: str) -> int:
     n_params = sum(p.numel() for p in model.parameters())
     print(f"  params={n_params:,}")
 
-    sigs = torch.randn(2, 1, LENGTH)
-    masks = torch.zeros(2, LENGTH, dtype=torch.long)
+    length = _length_for_segmenter(name)
+    sigs = torch.randn(2, 1, length)
+    masks = torch.zeros(2, length, dtype=torch.long)
     batches = [(sigs, masks)]
     loader = _ListLoader(batches)
 
@@ -105,7 +113,6 @@ def main() -> None:
     core_arrays = 0
     for name in SEGMENTATION_MODELS:
         core_arrays += _smoke_segmentation_one(name)
-    # 4 segmenters × 2 core methods (msp, energy) = 8.
     print(f"\nOK: smoke OOD passed ({core_arrays} score arrays produced)")
 
 
