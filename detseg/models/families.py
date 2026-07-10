@@ -31,6 +31,13 @@ BACKBONE_FAMILY: dict[str, Family] = {
     "convnext1d":  "CNN-modern",
     "swin1d":      "Transformer",
     "patchtst":    "Transformer",
+    "patchtst_compact": "Transformer",
+    "patchtst_pretrained": "Transformer",
+    "patchtst_pretrained_frozen": "Transformer",
+    "patchtst_pretrained_full": "Transformer",
+    "moment_official": "Transformer",
+    "moment_official_frozen": "Transformer",
+    "moment_official_full": "Transformer",
 }
 
 

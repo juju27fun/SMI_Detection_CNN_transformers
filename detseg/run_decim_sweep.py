@@ -10,7 +10,8 @@ matrix in this sweep.
 Dataset status note: after the 2026-05-07 Wave 5 integrity audit, historical
 long-sequence D>1 runs without ``decim_segment_length`` in their JSON metadata
 must be treated as legacy/global FFT decimation. New D>1 long-sequence runs
-should use ``yolo_dataset_long_wave4`` and record ``decim_segment_length=16384``
+should use ``data/yolo/long_sequence/yolo_dataset_long_wave4`` and record
+``decim_segment_length=16384``
 or another audited source-segment length.
 
 After all runs finish (or ``--aggregate-only`` is set), loads every JSON
@@ -78,16 +79,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--decim-segment-length", type=int, default=None,
                    help="Optional source segment length forwarded to train_detection "
                         "for chunk-wise decimation. Omit to infer from dataset.yaml.")
-    p.add_argument("--data-dir", type=str, default="yolo_dataset_long_wave4",
+    p.add_argument("--data-dir", type=str, default="data/yolo/long_sequence/yolo_dataset_long_wave4",
                    help="Long-sequence dataset root. Default is the Wave 4 "
-                        "validated dataset; pass yolo_dataset_long only for "
-                        "explicit legacy comparisons.")
+                        "validated dataset; pass data/yolo/legacy/yolo_dataset_long "
+                        "only for explicit legacy comparisons.")
     p.add_argument("--data-audit", choices=["off", "warn", "strict"], default=None,
                    help="Forward --data-audit to train_detection. Omit to use "
                         "the trainer default warning preflight.")
     p.add_argument("--data-audit-max-long-samples", type=int, default=None,
                    help="Forward --data-audit-max-long-samples to train_detection.")
-    p.add_argument("--output-dir", type=str, default="detseg_output_decim_long")
+    p.add_argument("--output-dir", type=str, default="outputs/decimation/detseg_output_decim_long")
     p.add_argument("--amp", action="store_true",
                    help="Forward --amp to every launched run.")
     p.add_argument("--grad-clip-norm", type=float, default=None,

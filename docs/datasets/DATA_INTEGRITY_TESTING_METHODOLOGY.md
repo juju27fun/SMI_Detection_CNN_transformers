@@ -243,7 +243,7 @@ A dataset is acceptable for benchmark training only if:
 Use the project venv:
 
 ```bash
-../P0/.venv/bin/python -m pytest detseg/tests/test_*.py
+../P0/venv/bin/python -m pytest detseg/tests/test_*.py
 ```
 
 For investigative audits, write a focused Python audit over the dataset roots

@@ -12,7 +12,7 @@ Audited datasets:
 - `yolo_dataset_long`
 - `yolo_dataset_long_smoke`
 
-Audit command environment: `../P0/.venv/bin/python`.
+Audit command environment: `../P0/venv/bin/python`.
 
 ## Executive Summary
 
@@ -89,7 +89,7 @@ These scripts are audit/enrichment utilities, not primary dataset generators.
   breakdowns, and audit figures.
 - `compare_v2_v3.py` compares detector versions on sampled raw signals.
 
-Existing `compare_v2_v3_report.md` reports on 150 sampled signals:
+Existing `docs/archive/experiments/compare_v2_v3_report.md` reports on 150 sampled signals:
 
 | Class | v2 OK | v3 OK | Recall v3 vs v2 | IoU p50 | Delta center p50 |
 |---|---:|---:|---:|---:|---:|
@@ -425,7 +425,7 @@ Important limitation:
 
 - `find . -maxdepth 2 -name dataset.yaml -print`
 - Python audit over all dataset YAMLs, signals, labels, manifests, and rejection
-  logs using `../P0/.venv/bin/python`
-- `sed -n '1,140p' compare_v2_v3_report.md`
+  logs using `../P0/venv/bin/python`
+- `sed -n '1,140p' docs/archive/experiments/compare_v2_v3_report.md`
 
 No training, regeneration, or dataset mutation was performed.

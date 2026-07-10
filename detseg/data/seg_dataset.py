@@ -42,7 +42,8 @@ class SegmentationDataset(Dataset):
     Parameters
     ----------
     root : str | Path
-        Path to a `yolo_dataset/<split>/` directory.
+        Path to a YOLO dataset split directory, for example
+        `data/yolo/canonical/yolo_dataset_v3/<split>/`.
     normalize, augment, aug_seed
         Forwarded to the underlying `YoloSignalDataset`.
     """

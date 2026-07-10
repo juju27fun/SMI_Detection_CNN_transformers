@@ -2,8 +2,8 @@
 
 Ports four figure generators originally authored for P0's particle-zoo
 benchmark (`P0/benchmark_zoo.py`, `P0/scripts/plot_acc_length.py`) and
-retools them against P1's artefact schema (`detseg_output*/summary.csv`
-+ `detseg_output*/runs/*.json`). Kept self-contained so P1 does not
+retools them against P1's artefact schema (`outputs/*/detseg_output*/summary.csv`
++ `outputs/*/detseg_output*/runs/*.json`). Kept self-contained so P1 does not
 depend on P0 at import time.
 
 Figures produced
@@ -47,10 +47,10 @@ Usage
 -----
     python -m detseg.plotting
     python -m detseg.plotting \\
-        --detection-dir detseg_output \\
-        --segmentation-dir detseg_output_seg \\
-        --dataset-yaml yolo_dataset_v2_fixed2/dataset.yaml \\
-        --out-dir detseg_output_combined/figures
+        --detection-dir outputs/detection/detseg_output \\
+        --segmentation-dir outputs/segmentation/detseg_output_seg \\
+        --dataset-yaml data/yolo/canonical/yolo_dataset_v3/dataset.yaml \\
+        --out-dir outputs/combined/detseg_output_combined/figures
 """
 
 from __future__ import annotations
@@ -129,6 +129,13 @@ MODEL_COLORS = {
     "swin1d":          "#CC79A7",  # reddish purple (OI) — Transformer
     "convnext1d":      "#44AA99",  # teal (Tol) — CNN-modern family
     "patchtst":        "#332288",  # indigo (Tol) — Transformer, distinct from swin1d
+    "patchtst_compact": "#6699CC",
+    "patchtst_pretrained": "#117733",  # green (Tol) — pretrained transformer
+    "patchtst_pretrained_frozen": "#88CCEE",
+    "patchtst_pretrained_full": "#117733",
+    "moment_official": "#AA4499",
+    "moment_official_frozen": "#AA4499",
+    "moment_official_full": "#882255",
     # Segmentation models
     "phasenet":        "#009E73",  # bluish green (OI)
     "ecg_delnet":      "#56B4E9",  # sky blue (OI)
@@ -146,6 +153,13 @@ MODEL_MARKERS = {
     "swin1d":          "h",
     "convnext1d":      "<",
     "patchtst":        ">",
+    "patchtst_compact": "D",
+    "patchtst_pretrained": "8",
+    "patchtst_pretrained_frozen": "8",
+    "patchtst_pretrained_full": "<",
+    "moment_official": "P",
+    "moment_official_frozen": "P",
+    "moment_official_full": "X",
     "phasenet":        "^",
     "ecg_delnet":      "P",
     "ed_tcn":          "s",
@@ -162,6 +176,13 @@ MODEL_LINESTYLES = {
     "swin1d":          (0, (5, 1, 1, 1, 1, 1)),
     "convnext1d":      (0, (4, 1, 2, 1)),
     "patchtst":        (0, (2, 1, 1, 1, 1, 1)),
+    "patchtst_compact": ":",
+    "patchtst_pretrained": "--",
+    "patchtst_pretrained_frozen": "--",
+    "patchtst_pretrained_full": "-",
+    "moment_official": "--",
+    "moment_official_frozen": "--",
+    "moment_official_full": "-",
     "phasenet":        "-.",
     "ecg_delnet":      (0, (5, 2)),
     "ed_tcn":          "--",
@@ -1959,20 +1980,20 @@ def generate_pareto_map_vs_latency_embedded(
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
-        "--detection-dir", type=str, default="detseg_output",
+        "--detection-dir", type=str, default="outputs/detection/detseg_output",
         help="Directory holding detection runs/ and summary.csv",
     )
     p.add_argument(
-        "--segmentation-dir", type=str, default="detseg_output_seg",
+        "--segmentation-dir", type=str, default="outputs/segmentation/detseg_output_seg",
         help="Directory holding segmentation runs/ and summary.csv",
     )
     p.add_argument(
-        "--out-dir", type=str, default="detseg_output_combined/figures",
+        "--out-dir", type=str, default="outputs/combined/detseg_output_combined/figures",
         help="Destination directory for the 4 vector PDFs",
     )
     p.add_argument(
         "--dataset-yaml", type=str,
-        default="yolo_dataset_v2_fixed2/dataset.yaml",
+        default="data/yolo/canonical/yolo_dataset_v3/dataset.yaml",
         help="dataset.yaml used to derive the real-time window duration",
     )
     p.add_argument(

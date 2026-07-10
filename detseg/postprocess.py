@@ -22,8 +22,9 @@ enrichment keys but does not touch the training-side metrics.
 
 Usage::
 
-    python -m detseg.postprocess --runs-dir detseg_output/runs \\
-        --output-dir detseg_output --data-dir yolo_dataset_v3
+    python -m detseg.postprocess --runs-dir outputs/detection/detseg_output/runs \\
+        --output-dir outputs/detection/detseg_output \\
+        --data-dir data/yolo/canonical/yolo_dataset_v3
 """
 
 from __future__ import annotations
@@ -48,6 +49,17 @@ from detseg.models import (
 from detseg.quantize import quantize_dynamic_pytorch
 
 _SUPPORTS_FINAL_STRIDE = {"fcn1d", "inception1d", "tcn1d", "conv1d_gap"}
+_PATCHTST_PRETRAINED_LABELS = {
+    "patchtst_pretrained_frozen": "linear_probe",
+    "patchtst_pretrained_full": "full",
+}
+_MOMENT_OFFICIAL_LABELS = {
+    "moment_official_frozen": "linear_probe",
+    "moment_official_full": "full",
+}
+_BACKBONE_RESULT_ALIASES = {
+    "patchtst_compact": "patchtst",
+}
 
 
 # ----------------------------------------------------------------------
@@ -86,7 +98,8 @@ def rebuild_model(rec: dict, *, num_classes: int | None = None) -> torch.nn.Modu
             return model
         return build_segmenter(model_name, num_classes=seg_num_classes, **kwargs)
 
-    backbone = rec["backbone"]
+    result_backbone = rec["backbone"]
+    backbone = rec.get("backbone_factory") or _BACKBONE_RESULT_ALIASES.get(result_backbone, result_backbone)
     head = rec.get("head", "yolo")
     num_queries = int(rec.get("num_queries", 30) or 30)
     param_budget = rec.get("param_budget")
@@ -97,6 +110,41 @@ def rebuild_model(rec: dict, *, num_classes: int | None = None) -> torch.nn.Modu
         if backbone in _SUPPORTS_FINAL_STRIDE
         else {}
     )
+    if backbone == "patchtst_pretrained":
+        mode = rec.get("patchtst_pretrained_mode")
+        if mode is None:
+            mode = _PATCHTST_PRETRAINED_LABELS.get(result_backbone, "linear_probe")
+        backbone_kwargs.update(
+            {
+                "input_length": int(rec.get("input_length") or 4096),
+                "finetune_mode": mode,
+            }
+        )
+        pretrained_meta = rec.get("pretrained_metadata") or {}
+        cache_dir = pretrained_meta.get("cache_dir")
+        model_id = pretrained_meta.get("model_id")
+        if cache_dir:
+            backbone_kwargs["cache_dir"] = cache_dir
+        if model_id:
+            backbone_kwargs["model_id"] = model_id
+    if backbone == "moment_official":
+        mode = rec.get("moment_official_mode")
+        if mode is None:
+            mode = _MOMENT_OFFICIAL_LABELS.get(result_backbone, "linear_probe")
+        backbone_kwargs.update(
+            {
+                "input_length": int(rec.get("input_length") or 4096),
+                "finetune_mode": mode,
+            }
+        )
+        pretrained_meta = rec.get("pretrained_metadata") or {}
+        cache_dir = pretrained_meta.get("cache_dir")
+        model_id = pretrained_meta.get("model_id")
+        if cache_dir:
+            backbone_kwargs["cache_dir"] = cache_dir
+        if model_id:
+            backbone_kwargs["model_id"] = model_id
+
     if param_budget is not None:
         bb_module, _info = scale_to_budget(
             backbone, target_params=int(param_budget),
@@ -414,7 +462,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Directory of training-side JSON files to enrich.")
     p.add_argument("--output-dir", type=str, required=True,
                    help="Directory holding {run_tag}_best.pth checkpoints.")
-    p.add_argument("--data-dir", type=str, default="yolo_dataset_v3",
+    p.add_argument("--data-dir", type=str, default="data/yolo/canonical/yolo_dataset_v3",
                    help="YOLO dataset root (only needed with --with-deltaap).")
     p.add_argument("--with-deltaap", action="store_true",
                    help="Also compute FP32 vs INT8 mAP@0.5 drop. Slow.")

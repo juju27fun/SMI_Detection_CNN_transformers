@@ -101,6 +101,8 @@ class FCOS1DLoss(nn.Module):
         lambda_scale_ord: float = 0.0,
         scale_ord_margin: float = 0.5,
         scale_ord_class_weights: Iterable[float] | None = None,
+        long_bbox_loss_weight: float = 1.0,
+        long_bbox_min_width: float = 0.50,
     ) -> None:
         super().__init__()
         self.num_classes = num_classes
@@ -140,6 +142,12 @@ class FCOS1DLoss(nn.Module):
         self.lambda_ctr = lambda_ctr
         self.lambda_scale_ord = float(lambda_scale_ord)
         self.scale_ord_margin = float(scale_ord_margin)
+        self.long_bbox_loss_weight = float(long_bbox_loss_weight)
+        self.long_bbox_min_width = float(long_bbox_min_width)
+        if self.long_bbox_loss_weight <= 0:
+            raise ValueError("long_bbox_loss_weight must be positive")
+        if not 0 <= self.long_bbox_min_width <= 1:
+            raise ValueError("long_bbox_min_width must be a normalized width in [0, 1]")
         if class_weights is None:
             self.register_buffer("class_weights", torch.ones(self.num_classes), persistent=False)
         else:
@@ -170,7 +178,7 @@ class FCOS1DLoss(nn.Module):
         input_length: int,
         level_lengths: list[int],
         device: torch.device,
-    ) -> tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor], list[torch.Tensor]]:
+    ) -> tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor], list[torch.Tensor], list[torch.Tensor]]:
         """Per-sample assignment. Returns (cls_label, bbox_target, pos_mask)
         lists with one entry per level.
 
@@ -185,6 +193,7 @@ class FCOS1DLoss(nn.Module):
         bbox_targets: list[torch.Tensor] = []
         pos_masks: list[torch.Tensor] = []
         cls_valid_masks: list[torch.Tensor] = []
+        gt_width_targets: list[torch.Tensor] = []
 
         # Unpack targets (K, 3): class_id, center_norm, width_norm.
         if targets.numel() == 0:
@@ -193,7 +202,8 @@ class FCOS1DLoss(nn.Module):
                 bbox_targets.append(torch.zeros((L, 2), device=device))
                 pos_masks.append(torch.zeros((L,), dtype=torch.bool, device=device))
                 cls_valid_masks.append(torch.ones((L,), dtype=torch.bool, device=device))
-            return cls_labels, bbox_targets, pos_masks, cls_valid_masks
+                gt_width_targets.append(torch.zeros((L,), device=device))
+            return cls_labels, bbox_targets, pos_masks, cls_valid_masks, gt_width_targets
 
         gt_cls = targets[:, 0].long().to(device)
         gt_center = targets[:, 1].to(device) * input_length
@@ -225,19 +235,22 @@ class FCOS1DLoss(nn.Module):
             cls_label = torch.full((L,), self.num_classes, dtype=torch.long, device=device)
             bbox_target = torch.zeros((L, 2), device=device)
             cls_valid = torch.ones((L,), dtype=torch.bool, device=device)
+            gt_width_target = torch.zeros((L,), device=device)
             if pos.any():
                 sel_gt = best_gt[pos]
                 cls_label[pos] = gt_cls[sel_gt]
                 cls_valid[pos] = gt_cls_weight[sel_gt] > 0
                 bbox_target[pos, 0] = l_dist[pos, sel_gt]
                 bbox_target[pos, 1] = r_dist[pos, sel_gt]
+                gt_width_target[pos] = gt_width[sel_gt]
 
             cls_labels.append(cls_label)
             bbox_targets.append(bbox_target)
             pos_masks.append(pos)
             cls_valid_masks.append(cls_valid)
+            gt_width_targets.append(gt_width_target)
 
-        return cls_labels, bbox_targets, pos_masks, cls_valid_masks
+        return cls_labels, bbox_targets, pos_masks, cls_valid_masks, gt_width_targets
 
     def forward(
         self,
@@ -266,6 +279,7 @@ class FCOS1DLoss(nn.Module):
         pos_bbox_target = []
         pos_ctr_pred = []
         pos_ctr_target = []
+        pos_gt_width = []
 
         for i in range(len(level_lengths)):
             L_i = level_lengths[i]
@@ -277,6 +291,7 @@ class FCOS1DLoss(nn.Module):
             bbox_tgt_lvl = torch.cat([per_sample[b][1][i] for b in range(B)], dim=0)  # (B*L, 2)
             pos_lvl = torch.cat([per_sample[b][2][i] for b in range(B)], dim=0)  # (B*L,)
             cls_valid_lvl = torch.cat([per_sample[b][3][i] for b in range(B)], dim=0)  # (B*L,)
+            gt_width_lvl = torch.cat([per_sample[b][4][i] for b in range(B)], dim=0)  # (B*L,)
 
             # One-hot classification target (num_classes for background -> all zeros).
             cls_onehot = torch.zeros_like(cls_lvl)
@@ -292,6 +307,7 @@ class FCOS1DLoss(nn.Module):
                 pos_bbox_target.append(bbox_tgt_lvl[pos_lvl])
                 pos_ctr_pred.append(ctr_lvl[pos_lvl])
                 pos_ctr_target.append(_centerness_target(bbox_tgt_lvl[pos_lvl]))
+                pos_gt_width.append(gt_width_lvl[pos_lvl])
 
         cls_logits_cat = torch.cat(all_cls_logits, dim=0)
         cls_targets_cat = torch.cat(all_cls_targets, dim=0)
@@ -335,9 +351,18 @@ class FCOS1DLoss(nn.Module):
             tgt_lr = torch.cat(pos_bbox_target, dim=0)
             ctr_pred_cat = torch.cat(pos_ctr_pred, dim=0)
             ctr_tgt_cat = torch.cat(pos_ctr_target, dim=0)
+            gt_width_cat = torch.cat(pos_gt_width, dim=0)
             # Weight IoU loss by centerness target to emphasise central points.
             iou_per = _iou_loss_1d(pred_lr, tgt_lr)
-            bbox_loss = (iou_per * ctr_tgt_cat).sum() / ctr_tgt_cat.sum().clamp(min=1e-6)
+            bbox_weights = ctr_tgt_cat
+            if self.long_bbox_loss_weight != 1.0:
+                long_mask = gt_width_cat >= float(input_length) * self.long_bbox_min_width
+                bbox_weights = bbox_weights * torch.where(
+                    long_mask,
+                    torch.full_like(bbox_weights, self.long_bbox_loss_weight),
+                    torch.ones_like(bbox_weights),
+                )
+            bbox_loss = (iou_per * bbox_weights).sum() / bbox_weights.sum().clamp(min=1e-6)
             ctr_loss = F.binary_cross_entropy_with_logits(
                 ctr_pred_cat, ctr_tgt_cat, reduction="mean"
             )
@@ -358,5 +383,6 @@ class FCOS1DLoss(nn.Module):
             "loss/ctr": float(ctr_loss.detach()),
             "loss/scale_ord": float(scale_ord_loss.detach()),
             "n_pos_points": float(num_pos),
+            "long_bbox_loss_weight": float(self.long_bbox_loss_weight),
         }
         return total, parts

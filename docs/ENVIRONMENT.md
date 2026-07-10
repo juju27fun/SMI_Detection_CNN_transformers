@@ -32,5 +32,5 @@ When `torch` is installed, run the smoke checks that exercise model code:
 ```bash
 python -m detseg.tests.smoke_seg
 python -m detseg.tests.smoke_ood
-python -m detseg.tests.smoke_train --epochs 1 --batch-size 2 --num-workers 0 --data-dir yolo_dataset_v3
+python -m detseg.tests.smoke_train --epochs 1 --batch-size 2 --num-workers 0 --data-dir data/yolo/canonical/yolo_dataset_v3
 ```

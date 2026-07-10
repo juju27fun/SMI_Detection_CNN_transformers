@@ -384,7 +384,7 @@ def _audit_tracking_quality(
 def main():
     parser = argparse.ArgumentParser(
         description="Generate 1D YOLO dataset for particle event detection")
-    parser.add_argument("--output", type=str, default="./yolo_dataset",
+    parser.add_argument("--output", type=str, default="data/yolo/legacy/yolo_dataset",
                         help="Output directory")
     parser.add_argument("--data_root", type=str, default=".",
                         help="Root dir containing particle folders")

@@ -2,7 +2,7 @@
 
 Trains one segmenter from the zoo (PhaseNet, ECG-DelNet, ED-TCN, MS-TCN++,
 PatchTST, or Swin-1D)
-on `yolo_dataset_v3/` via the `SegmentationDataset` wrapper. Logs per-epoch
+on `data/yolo/canonical/yolo_dataset_v3/` via the `SegmentationDataset` wrapper. Logs per-epoch
 metrics, saves the best checkpoint by `val/mIoU`, and runs a post-test
 pass that reports both dense-segmentation metrics (mIoU, Dice, pixel
 accuracy, boundary F1) AND the cross-task unified mAP obtained by
@@ -125,7 +125,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--param-budget-tolerance", type=float, default=0.2,
                    help="Acceptable relative deviation around --param-budget.")
     # Data
-    p.add_argument("--data-dir", type=str, default="yolo_dataset_v3")
+    p.add_argument("--data-dir", type=str, default="data/yolo/canonical/yolo_dataset_v3")
     p.add_argument("--num-workers", type=int, default=2)
     p.add_argument("--data-audit", choices=["off", "warn", "strict"], default="warn",
                    help="Run the non-destructive pre-training data gate. "
@@ -165,7 +165,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # Bookkeeping
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--run-id", type=str, default="run1")
-    p.add_argument("--output-dir", type=str, default="detseg_output_seg")
+    p.add_argument("--output-dir", type=str, default="outputs/segmentation/detseg_output_seg")
     p.add_argument("--wandb-offline", action="store_true")
     p.add_argument("--no-wandb", action="store_true",
                    help="Disable W&B entirely (dry-run).")

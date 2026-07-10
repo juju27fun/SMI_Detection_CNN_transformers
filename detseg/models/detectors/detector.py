@@ -22,7 +22,9 @@ from detseg.models.backbones import (
     ConvNeXt1DBackbone,
     FCN1DBackbone,
     InceptionTime1DBackbone,
+    MomentOfficialBackbone1D,
     PatchTST1DBackbone,
+    PatchTSTPretrained1DBackbone,
     ResNet1DBackbone,
     Swin1DBackbone,
     TCN1DBackbone,
@@ -56,6 +58,8 @@ _BACKBONE_FACTORIES = {
     "swin1d": Swin1DBackbone,
     "convnext1d": ConvNeXt1DBackbone,
     "patchtst": PatchTST1DBackbone,
+    "patchtst_pretrained": PatchTSTPretrained1DBackbone,
+    "moment_official": MomentOfficialBackbone1D,
 }
 
 

@@ -125,9 +125,9 @@ def main() -> None:
     parser.add_argument(
         "--runs-dir",
         type=Path,
-        default=Path("detseg_output_decim_wave7_audited/runs"),
+        default=Path("outputs/decimation/detseg_output_decim_wave7_audited/runs"),
     )
-    parser.add_argument("--dataset", default="yolo_dataset_long_wave4_audited")
+    parser.add_argument("--dataset", default="data/yolo/long_sequence/yolo_dataset_long_wave4_audited")
     parser.add_argument("--native-length", type=int, default=65536)
     parser.add_argument("--decim-segment-length", type=int, default=16384)
     parser.add_argument("--seed", type=int, default=42)

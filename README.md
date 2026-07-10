@@ -20,10 +20,11 @@ experiment folders.
 Use `docs/CANONICAL_ARTIFACTS.md` before reporting any number in a paper table.
 Use `docs/LEGACY_ARTIFACTS.md` before reusing historical datasets or runs.
 
-Compatibility symlinks are kept at former root paths for old commands and notebooks.
-See `docs/COMPATIBILITY_ALIASES.md` for the alias registry. New code, docs,
-and reports should prefer canonical paths under `data/`, `outputs/`, `docs/`,
-and `scripts/`; repo code should import reusable helpers from `detseg`, not
-from root-level script aliases.
+Selected compatibility symlinks are kept at former root paths for old commands
+and notebooks, but dataset aliases are not kept at the repository root. See
+`docs/COMPATIBILITY_ALIASES.md` for the alias registry. New code, docs, and
+reports should prefer canonical paths under `data/`, `outputs/`, `docs/`, and
+`scripts/`; repo code should import reusable helpers from `detseg`, not from
+root-level script aliases.
 
 For local setup and validation commands, see `docs/ENVIRONMENT.md`.

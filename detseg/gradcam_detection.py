@@ -776,7 +776,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         NUM_CLASSES = len(CLASS_NAMES)
     else:
         NUM_CLASSES = int(rec.get("num_classes", NUM_CLASSES))
-    data_dir = pathlib.Path(args.data_dir or rec.get("dataset", "yolo_dataset_v3"))
+    data_dir = pathlib.Path(
+        args.data_dir or rec.get("dataset", "data/yolo/canonical/yolo_dataset_v3")
+    )
     root_out = pathlib.Path(args.output_dir) if args.output_dir else _default_output_dir(run_json)
     out_dir = root_out / "gradcam" / rec["run_tag"] / args.split
     out_dir.mkdir(parents=True, exist_ok=True)

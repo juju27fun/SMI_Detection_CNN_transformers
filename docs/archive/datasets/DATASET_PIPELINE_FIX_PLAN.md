@@ -2,7 +2,7 @@
 
 Date: 2026-05-07
 
-Source audit: `DATASET_PIPELINE_AUDIT.md`, dated 2026-05-06.
+Source audit: `docs/archive/datasets/DATASET_PIPELINE_AUDIT.md`, dated 2026-05-06.
 
 Scope: fixes for dataset generation, provenance, label quality, long-sequence
 waveform integrity, decimation fidelity, and future integrity gates. This plan
@@ -11,8 +11,8 @@ dataset or preprocessing risks.
 
 ## Goals
 
-- Make `yolo_dataset_v3` the trusted single-segment baseline.
-- Stop relying on legacy `yolo_dataset` counts or undocumented provenance.
+- Make `data/yolo/canonical/yolo_dataset_v3` the trusted single-segment baseline.
+- Stop relying on legacy `removed legacy single-segment dataset` counts or undocumented provenance.
 - Regenerate or replace long-sequence datasets when waveform realism matters.
 - Invalidate or rerun old D>1 decimation results affected by global FFT leakage.
 - Add repeatable pre-training data-integrity gates so future datasets cannot
@@ -37,8 +37,8 @@ defaults for Wave 1. No training defaults or datasets were changed in this wave.
 
 ### Problems Addressed
 
-- Missing reproducibility metadata in `yolo_dataset`.
-- YAML count mismatch in `yolo_dataset`.
+- Missing reproducibility metadata in `removed legacy single-segment dataset`.
+- YAML count mismatch in `removed legacy single-segment dataset`.
 - Historical D>1 decimation results may be contaminated.
 - Ambiguity around which dataset is canonical.
 
@@ -47,66 +47,66 @@ defaults for Wave 1. No training defaults or datasets were changed in this wave.
 1. Create a dataset status registry.
    - Add a small tracked document or YAML registry such as
      `DATASET_STATUS.md`.
-   - Mark `yolo_dataset_v3` as `trusted_single_segment`.
-   - Mark `yolo_dataset` as `legacy_readable_not_canonical`.
-   - Mark `yolo_dataset_long` and `yolo_dataset_long_smoke` as
+   - Mark `data/yolo/canonical/yolo_dataset_v3` as `trusted_single_segment`.
+   - Mark `removed legacy single-segment dataset` as `removed_legacy_single_segment`.
+   - Mark `data/yolo/legacy/yolo_dataset_long` and `data/yolo/legacy/yolo_dataset_long_smoke` as
      `structurally_valid_waveform_risk`.
    - Mark old D>1 runs without `decim_segment_length` as
      `legacy_global_fft_decimation`.
 
 2. Add a note to benchmark/reporting docs.
-   - Any table using `yolo_dataset` counts must be labeled legacy.
+   - Any table using `removed legacy single-segment dataset` counts must be labeled legacy.
    - Any result using old long-sequence D>1 decimation must disclose possible
      global FFT leakage.
 
-3. Verify no active default still points to `yolo_dataset` when the user expects
+3. Verify no active default still points to `removed legacy single-segment dataset` when the user expects
    the current canonical data.
    - Search CLI defaults, scripts, README snippets, run JSON templates, and
      orchestration configs.
-   - Prefer changing examples/defaults to `yolo_dataset_v3` only after Wave 1
+   - Prefer changing examples/defaults to `data/yolo/canonical/yolo_dataset_v3` only after Wave 1
      confirms no training code assumes the old path.
 
 ### Acceptance Criteria
 
 - There is one visible source of truth for dataset status.
-- `yolo_dataset` is no longer implicitly treated as canonical in docs or plans.
+- `removed legacy single-segment dataset` is no longer implicitly treated as canonical in docs or plans.
 - Old D>1 decimation results are clearly marked as legacy unless rerun.
 
 ### Suggested Checks
 
 ```bash
-rg -n "yolo_dataset|yolo_dataset_v3|decim_segment_length|decimation" \
-  --glob '!wandb/**' --glob '!detseg_output*/**'
+rg -n "removed legacy single-segment dataset|data/yolo/canonical/yolo_dataset_v3|decim_segment_length|decimation" \
+  --glob '!wandb/**' --glob '!outputs/detection/detseg_output*/**'
 ```
 
 ## Wave 1 - Single-Segment Dataset Canonicalization
 
-Purpose: make `yolo_dataset_v3` the default safe source for normal 16,384-sample
+Purpose: make `data/yolo/canonical/yolo_dataset_v3` the default safe source for normal 16,384-sample
 training and evaluation.
 
 Implementation status: completed on 2026-05-07. Runtime defaults and examples
-now point at `yolo_dataset_v3`; `generate_long_sequence_dataset.py` uses
-`./yolo_dataset_v3` as its default source; `YoloSignalDataset` warns
+now point at `data/yolo/canonical/yolo_dataset_v3`; `generate_long_sequence_dataset.py` uses
+`./data/yolo/canonical/yolo_dataset_v3` as its default source; `YoloSignalDataset` warns
 non-fatally for missing provenance/audit metadata or stale split counts.
 
 ### Problems Addressed
 
-- `yolo_dataset` lacks `generation_params` and `audit_results`.
-- `yolo_dataset` YAML counts do not match actual files.
-- `yolo_dataset` contains very wide labels.
-- `yolo_dataset_v3` is stronger but must be consistently selected.
+- `removed legacy single-segment dataset` lacks `generation_params` and `audit_results`.
+- `removed legacy single-segment dataset` YAML counts do not match actual files.
+- `removed legacy single-segment dataset` contains very wide labels.
+- `data/yolo/canonical/yolo_dataset_v3` is stronger but must be consistently selected.
 
 ### Steps
 
 1. Audit current code defaults.
    - Check `generate_yolo_dataset.py`, `detseg/train_detection.py`,
      `detseg/train_segmentation.py`, orchestrators, smoke tests, and docs.
-   - Identify defaults or examples that point to `yolo_dataset`.
+   - Identify defaults or examples that point to `removed legacy single-segment dataset`.
 
-2. Change default training and benchmark examples to `yolo_dataset_v3` where
+2. Change default training and benchmark examples to `data/yolo/canonical/yolo_dataset_v3` where
    appropriate.
    - Keep backward compatibility: CLI users should still be able to pass
-     `--data-dir yolo_dataset`.
+     `--data-dir removed legacy single-segment dataset`.
    - Do not silently rewrite old output JSONs.
 
 3. Add a loader warning for legacy datasets.
@@ -114,16 +114,16 @@ non-fatally for missing provenance/audit metadata or stale split counts.
    - If YAML counts and actual file counts differ, warn once per dataset root.
    - Avoid making this fatal until Wave 5 introduces explicit gate modes.
 
-4. Keep `yolo_dataset` available for historical comparisons only.
+4. Keep `removed legacy single-segment dataset` available for historical comparisons only.
    - Do not repair labels manually.
    - If YAML repair is needed for reports, generate a separate audit repair note
      and preserve the legacy status.
 
 ### Acceptance Criteria
 
-- New single-segment training examples use `yolo_dataset_v3`.
+- New single-segment training examples use `data/yolo/canonical/yolo_dataset_v3`.
 - The loader or preflight path surfaces missing provenance and count mismatch.
-- Existing commands with explicit `--data-dir yolo_dataset` still run.
+- Existing commands with explicit `--data-dir removed legacy single-segment dataset` still run.
 
 ### Suggested Checks
 
@@ -140,7 +140,7 @@ generated.
 Implementation status: completed on 2026-05-07. Added
 `python -m detseg.audit_dataset` as a non-destructive metadata/count audit,
 documented the `generated|measured|missing` provenance policy, and validated
-legacy `yolo_dataset` vs canonical `yolo_dataset_v3`.
+legacy `removed legacy single-segment dataset` vs canonical `data/yolo/canonical/yolo_dataset_v3`.
 
 ### Problems Addressed
 
@@ -167,7 +167,7 @@ legacy `yolo_dataset` vs canonical `yolo_dataset_v3`.
      mutating by default.
    - For new generated datasets, fail strict mode on mismatch.
 
-4. Decide whether to repair `yolo_dataset` YAML.
+4. Decide whether to repair `removed legacy single-segment dataset` YAML.
    - Recommended default: do not repair in place; document as legacy.
    - If a report needs actual counts, generate a separate corrected metadata
      artefact or note.
@@ -179,16 +179,16 @@ legacy `yolo_dataset` vs canonical `yolo_dataset_v3`.
   metadata.
 - Reports can cite actual counts without trusting stale YAML fields.
 
-Validation result: `yolo_dataset --strict` exits non-zero due missing
-generation/audit metadata, stale counts, and wide labels; `yolo_dataset_v3
+Validation result: `removed legacy single-segment dataset --strict` exits non-zero due missing
+generation/audit metadata, stale counts, and wide labels; `data/yolo/canonical/yolo_dataset_v3
 --strict` passes.
 
 ### Suggested Checks
 
 ```bash
-../P0/venv/bin/python -m detseg.audit_dataset --data-dir yolo_dataset
-../P0/venv/bin/python -m detseg.audit_dataset --data-dir yolo_dataset --strict
-../P0/venv/bin/python -m detseg.audit_dataset --data-dir yolo_dataset_v3 --strict
+../P0/venv/bin/python -m detseg.audit_dataset --data-dir removed legacy single-segment dataset
+../P0/venv/bin/python -m detseg.audit_dataset --data-dir removed legacy single-segment dataset --strict
+../P0/venv/bin/python -m detseg.audit_dataset --data-dir data/yolo/canonical/yolo_dataset_v3 --strict
 ```
 
 ## Wave 3 - Label Quality And Detector Gate Follow-Up
@@ -203,7 +203,7 @@ checks.
 
 ### Problems Addressed
 
-- Legacy wide labels in `yolo_dataset`.
+- Legacy wide labels in `removed legacy single-segment dataset`.
 - v3 labels are cleaner but acceptance/rejection is strongly shaped by gates.
 - Detector v2 and v3 are broadly consistent but not identical.
 
@@ -222,7 +222,7 @@ checks.
    - Recompute or read `audit_results`.
    - Track event count, tracking ratio p50, pass fraction >= 1.5, and duration
      quantiles.
-   - Compare new generation against `yolo_dataset_v3` baseline.
+   - Compare new generation against `data/yolo/canonical/yolo_dataset_v3` baseline.
 
 4. Add rejection-log summary to every generation report.
    - Count top rejection reasons by class.
@@ -235,16 +235,16 @@ checks.
 - Tracking audit metrics are recorded and comparable.
 - Rejection behavior is visible enough to explain label availability changes.
 
-Validation result: `yolo_dataset --strict` fails with wide-label, stale-count,
-and missing-provenance warnings; `yolo_dataset_v3 --strict` passes with zero
+Validation result: `removed legacy single-segment dataset --strict` fails with wide-label, stale-count,
+and missing-provenance warnings; `data/yolo/canonical/yolo_dataset_v3 --strict` passes with zero
 wide/near-edge labels and valid tracking audit metrics.
 
 ### Suggested Checks
 
 ```bash
-../P0/venv/bin/python -m detseg.audit_dataset --data-dir yolo_dataset --strict
-../P0/venv/bin/python -m detseg.audit_dataset --data-dir yolo_dataset_v3 --strict
-../P0/venv/bin/python -m detseg.audit_dataset --data-dir yolo_dataset_v3 \
+../P0/venv/bin/python -m detseg.audit_dataset --data-dir removed legacy single-segment dataset --strict
+../P0/venv/bin/python -m detseg.audit_dataset --data-dir data/yolo/canonical/yolo_dataset_v3 --strict
+../P0/venv/bin/python -m detseg.audit_dataset --data-dir data/yolo/canonical/yolo_dataset_v3 \
   --strict --json-out /tmp/p1_audit_v3.json
 ```
 
@@ -307,37 +307,37 @@ strict long-sequence audit; full smoke training also completed.
 
 Current validation:
 
-- Existing `yolo_dataset_long --strict`: fails waveform gates; label
+- Existing `data/yolo/legacy/yolo_dataset_long --strict`: fails waveform gates; label
   reconstruction errors 0, interior mismatches 0, join jump p95 27.665,
   edge/body RMS p95 4.506.
-- Existing `yolo_dataset_long_smoke --strict`: fails waveform gates; label
+- Existing `data/yolo/legacy/yolo_dataset_long_smoke --strict`: fails waveform gates; label
   reconstruction errors 0, interior mismatches 0, join jump p95 31.872,
   edge/body RMS p95 4.535.
 - `/tmp/p1_yolo_dataset_long_wave4_smoke --strict`: passes; label
   reconstruction errors 0, interior mismatches 0, join jump p95 0.144,
   edge/body RMS p95 1.217.
-- `yolo_dataset_long_wave4_smoke --strict`: passes; label reconstruction
+- `data/yolo/long_sequence/yolo_dataset_long_wave4_smoke --strict`: passes; label reconstruction
   errors 0, interior mismatches 0, join jump p95 0.201, edge/body RMS p95
   1.192. A one-epoch detection smoke also completed successfully.
-- `yolo_dataset_long_wave4 --strict`: passes; label reconstruction errors 0,
+- `data/yolo/long_sequence/yolo_dataset_long_wave4 --strict`: passes; label reconstruction errors 0,
   interior mismatches 0, join jump p95 0.164, edge/body RMS p95 1.341. A
   one-epoch detection smoke completed successfully.
 
 ### Suggested Checks
 
 ```bash
-../P0/venv/bin/python -m detseg.audit_long_sequence --data-dir yolo_dataset_long --strict
-../P0/venv/bin/python -m detseg.audit_long_sequence --data-dir yolo_dataset_long_smoke --strict
+../P0/venv/bin/python -m detseg.audit_long_sequence --data-dir data/yolo/legacy/yolo_dataset_long --strict
+../P0/venv/bin/python -m detseg.audit_long_sequence --data-dir data/yolo/legacy/yolo_dataset_long_smoke --strict
 ../P0/venv/bin/python generate_long_sequence_dataset.py --output /tmp/p1_yolo_dataset_long_wave4_smoke \
   --nseq 3 --noise-pad 200 --n-groups-train 1 --n-groups-val 1 --n-groups-test 1 --max-perms 2
 ../P0/venv/bin/python -m detseg.audit_long_sequence --data-dir /tmp/p1_yolo_dataset_long_wave4_smoke --strict
-../P0/venv/bin/python generate_long_sequence_dataset.py --output yolo_dataset_long_wave4_smoke \
+../P0/venv/bin/python generate_long_sequence_dataset.py --output data/yolo/long_sequence/yolo_dataset_long_wave4_smoke \
   --nseq 3 --noise-pad 200 --n-groups-train 2 --n-groups-val 1 --n-groups-test 1
-../P0/venv/bin/python -m detseg.audit_long_sequence --data-dir yolo_dataset_long_wave4_smoke --strict
-../P0/venv/bin/python generate_long_sequence_dataset.py --output yolo_dataset_long_wave4 \
+../P0/venv/bin/python -m detseg.audit_long_sequence --data-dir data/yolo/long_sequence/yolo_dataset_long_wave4_smoke --strict
+../P0/venv/bin/python generate_long_sequence_dataset.py --output data/yolo/long_sequence/yolo_dataset_long_wave4 \
   --nseq 4 --noise-pad 300 --n-groups-train 100 --n-groups-val 30 --n-groups-test 30
-../P0/venv/bin/python -m detseg.audit_long_sequence --data-dir yolo_dataset_long_wave4 --strict
-../P0/venv/bin/python -m detseg.tests.smoke_train --data-dir yolo_dataset_long_wave4 \
+../P0/venv/bin/python -m detseg.audit_long_sequence --data-dir data/yolo/long_sequence/yolo_dataset_long_wave4 --strict
+../P0/venv/bin/python -m detseg.tests.smoke_train --data-dir data/yolo/long_sequence/yolo_dataset_long_wave4 \
   --epochs 1 --batch-size 4 --num-workers 0
 ```
 
@@ -347,7 +347,7 @@ Purpose: ensure decimation does not spread long-sequence join artefacts across
 the whole signal.
 
 Implementation status: completed on 2026-05-07 for the training/sweep path.
-New D>1 long-sequence runs default to `yolo_dataset_long_wave4`, warn when they
+New D>1 long-sequence runs default to `data/yolo/long_sequence/yolo_dataset_long_wave4`, warn when they
 fall back to global FFT decimation, and persist the dataset root plus
 `decim_segment_length` in JSON outputs.
 
@@ -385,11 +385,11 @@ fall back to global FFT decimation, and persist the dataset root plus
 - Old D>1 global FFT results are excluded or clearly labeled legacy.
 
 Validation result: a one-epoch `fcn1d+yolo` D=4 smoke run on
-`yolo_dataset_long_wave4` completed successfully with
+`data/yolo/long_sequence/yolo_dataset_long_wave4` completed successfully with
 `AdaptiveBandpassDecimate(target_length=16384, native_length=65536,
 chunk_length=16384, factor=4)`. The JSON at
 `/tmp/p1_decim_smoke_wave5/runs/fcn1d-yolo-D4-seed42-wave5smoke.json` records
-`dataset=yolo_dataset_long_wave4`, `decim_factor=4`,
+`dataset=data/yolo/long_sequence/yolo_dataset_long_wave4`, `decim_factor=4`,
 `decim_segment_length=16384`, `native_length=65536`, `input_length=16384`, and
 `test_mAP@0.5=0.175`. Aggregation also carries `dataset` and
 `decim_segment_length` into `summary.csv` and `summary_by_backbone_decim.csv`.
@@ -399,13 +399,13 @@ chunk_length=16384, factor=4)`. The JSON at
 ```bash
 ../P0/venv/bin/python - <<'PY'
 from detseg.train_detection import _infer_decim_chunk_length
-print(_infer_decim_chunk_length("yolo_dataset_long_wave4", 65536))
+print(_infer_decim_chunk_length("data/yolo/long_sequence/yolo_dataset_long_wave4", 65536))
 PY
 
 ../P0/venv/bin/python -m detseg.train_detection \
   --backbone fcn1d --head yolo --epochs 1 --batch-size 4 \
   --seed 42 --run-id wave5smoke \
-  --data-dir yolo_dataset_long_wave4 \
+  --data-dir data/yolo/long_sequence/yolo_dataset_long_wave4 \
   --output-dir /tmp/p1_decim_smoke_wave5 \
   --decim-factor 4 --native-length 65536 \
   --decim-segment-length 16384 --num-workers 0 --no-wandb
@@ -456,7 +456,7 @@ strict/warn/off forwarding in the benchmark orchestrators.
      labels, long-sequence join thresholds.
 
 4. Add smoke tests for the audit CLI.
-   - Use `yolo_dataset_long_smoke` or a tiny fixture.
+   - Use `data/yolo/legacy/yolo_dataset_long_smoke` or a tiny fixture.
    - Include one negative fixture for malformed labels if practical.
 
 ### Acceptance Criteria
@@ -467,23 +467,23 @@ strict/warn/off forwarding in the benchmark orchestrators.
 
 Validation result:
 
-- `yolo_dataset --mode strict`: exits 1 due missing provenance, stale counts,
+- `removed legacy single-segment dataset --mode strict`: exits 1 due missing provenance, stale counts,
   and wide labels.
-- `yolo_dataset_v3 --mode strict`: exits 0 and passes.
-- `yolo_dataset_long --mode strict --decim-factor 4`: exits 1 due high join
+- `data/yolo/canonical/yolo_dataset_v3 --mode strict`: exits 0 and passes.
+- `data/yolo/legacy/yolo_dataset_long --mode strict --decim-factor 4`: exits 1 due high join
   jump and edge/body RMS.
-- `yolo_dataset_long_wave4 --mode strict --decim-factor 4`: exits 0 with
+- `data/yolo/long_sequence/yolo_dataset_long_wave4 --mode strict --decim-factor 4`: exits 0 with
   inferred `decim_segment_length=16384`; only non-fatal metadata warnings
   remain because Wave 4 audit results are external rather than embedded.
 
 ### Suggested Checks
 
 ```bash
-../P0/venv/bin/python -m detseg.preflight_data_gate --data-dir yolo_dataset --mode strict
-../P0/venv/bin/python -m detseg.preflight_data_gate --data-dir yolo_dataset_v3 --mode strict
-../P0/venv/bin/python -m detseg.preflight_data_gate --data-dir yolo_dataset_long \
+../P0/venv/bin/python -m detseg.preflight_data_gate --data-dir removed legacy single-segment dataset --mode strict
+../P0/venv/bin/python -m detseg.preflight_data_gate --data-dir data/yolo/canonical/yolo_dataset_v3 --mode strict
+../P0/venv/bin/python -m detseg.preflight_data_gate --data-dir data/yolo/legacy/yolo_dataset_long \
   --mode strict --decim-factor 4 --native-length 65536
-../P0/venv/bin/python -m detseg.preflight_data_gate --data-dir yolo_dataset_long_wave4 \
+../P0/venv/bin/python -m detseg.preflight_data_gate --data-dir data/yolo/long_sequence/yolo_dataset_long_wave4 \
   --mode strict --decim-factor 4 --native-length 65536
 ```
 
@@ -513,8 +513,8 @@ via `python -m detseg.run_decim_sweep`.
      dedicated audit output directory.
 
 3. Rerun narrow smoke training.
-   - Detection smoke on `yolo_dataset_v3`.
-   - Segmentation smoke on `yolo_dataset_v3`.
+   - Detection smoke on `data/yolo/canonical/yolo_dataset_v3`.
+   - Segmentation smoke on `data/yolo/canonical/yolo_dataset_v3`.
    - Long decimation smoke on regenerated long smoke dataset.
 
 4. Rerun full affected benchmark matrix.
@@ -542,34 +542,34 @@ Current validation:
   metadata warnings remain.
 - `audit_reports/wave7_decim_d4_strict_smoke_summary.json`: D=4
   `fcn1d+yolo` smoke via `run_decim_sweep` records
-  `dataset=yolo_dataset_long_wave4`, `decim_segment_length=16384`, and
+  `dataset=data/yolo/long_sequence/yolo_dataset_long_wave4`, `decim_segment_length=16384`, and
   `test_mAP@0.5=0.175`.
 - `audit_reports/wave7_fcn1d_decim_curve_summary.json`: bounded
   `fcn1d+yolo` curve over `D=1,2,4,8,16` passed with `--data-audit strict`.
   D>1 points record `decim_segment_length=16384`; D=1 records no decimation
   segment. One-epoch `test_mAP@0.5` values were D1 0.1225, D2 0.1619,
   D4 0.1750, D8 0.3125, D16 0.3255.
-- `yolo_dataset_long_wave4_audited`: metadata-only symlinked view created from
-  `yolo_dataset_long_wave4`. It embeds the measured long audit and parseable
+- `data/yolo/long_sequence/yolo_dataset_long_wave4_audited`: metadata-only symlinked view created from
+  `data/yolo/long_sequence/yolo_dataset_long_wave4`. It embeds the measured long audit and parseable
   split counts. Full strict long audit passes and D=4 strict preflight status is
   `pass` without metadata warnings.
-- D=4 training validation on `yolo_dataset_long_wave4_audited`: `fcn1d+yolo`
+- D=4 training validation on `data/yolo/long_sequence/yolo_dataset_long_wave4_audited`: `fcn1d+yolo`
   smoke via `run_decim_sweep` passes with `--data-audit strict`. Compared with
-  the prior D=4 `yolo_dataset_long_wave4` smoke, `decim_factor`,
+  the prior D=4 `data/yolo/long_sequence/yolo_dataset_long_wave4` smoke, `decim_factor`,
   `decim_segment_length`, `native_length`, `input_length`, model size, and test
   metrics match; only `dataset` changes as intended.
 - Full corrected rerun dry-run: 7 backbones x 5 decim factors x 1 seed = 35
-  commands validated with `--data-dir yolo_dataset_long_wave4_audited`,
+  commands validated with `--data-dir data/yolo/long_sequence/yolo_dataset_long_wave4_audited`,
   `--data-audit strict`, `--skip-existing`, and output root
-  `detseg_output_decim_wave7_audited`.
+  `outputs/decimation/detseg_output_decim_wave7_audited`.
 - Controlled probe rerun: `fcn1d,resnet1d` x `D=1,2,4,8,16` x seed 42 = 10
   one-epoch runs completed with `--data-audit strict` and output root
-  `detseg_output_decim_wave7_audited_probe`. JSON validation found no dataset
+  `outputs/decimation/detseg_output_decim_wave7_audited_probe`. JSON validation found no dataset
   or decimation metadata errors.
 - Full-axis compatibility probe: 7 backbones x `D=1,2,4,8,16` x seed 42 = 35
   one-epoch runs completed with `--data-audit strict` on
-  `yolo_dataset_long_wave4_audited` and output root
-  `detseg_output_decim_wave7_audited_probe`. JSON validation found no missing
+  `data/yolo/long_sequence/yolo_dataset_long_wave4_audited` and output root
+  `outputs/decimation/detseg_output_decim_wave7_audited_probe`. JSON validation found no missing
   runs and no dataset, `native_length`, or `decim_segment_length` metadata
   violations. This validates runtime compatibility and preprocessing
   provenance for the full axis set, but not final 50-epoch benchmark quality.
@@ -581,33 +581,33 @@ python -m detseg.run_all_detection \
   --backbones fcn1d,resnet1d,inception1d,tcn1d \
   --seeds 42,123,7 \
   --epochs 50 \
-  --data-dir yolo_dataset_v3 \
+  --data-dir data/yolo/canonical/yolo_dataset_v3 \
   --wandb-offline
 
 python -m detseg.run_all_segmentation \
   --models phasenet,ecg_delnet,ed_tcn,ms_tcn \
   --seeds 42,123,7 \
   --epochs 50 \
-  --data-dir yolo_dataset_v3 \
+  --data-dir data/yolo/canonical/yolo_dataset_v3 \
   --wandb-offline
 
 python -m detseg.run_all_ood \
-  --detection-dir detseg_output \
-  --segmentation-dir detseg_output_seg
+  --detection-dir outputs/detection/detseg_output \
+  --segmentation-dir outputs/segmentation/detseg_output_seg
 
 python -m detseg.aggregate_leaderboard \
-  --detection-dir detseg_output \
-  --segmentation-dir detseg_output_seg \
-  --output-dir detseg_output_combined
+  --detection-dir outputs/detection/detseg_output \
+  --segmentation-dir outputs/segmentation/detseg_output_seg \
+  --output-dir outputs/combined/detseg_output_combined
 ```
 
 ## Problem-To-Wave Map
 
 | Problem | Primary Wave | Follow-Up Wave |
 |---|---:|---:|
-| `yolo_dataset` missing provenance | 0 | 2 |
-| `yolo_dataset` YAML/file count mismatch | 1 | 2, 6 |
-| `yolo_dataset` very wide labels | 1 | 3, 6 |
+| `removed legacy single-segment dataset` missing provenance | 0 | 2 |
+| `removed legacy single-segment dataset` YAML/file count mismatch | 1 | 2, 6 |
+| `removed legacy single-segment dataset` very wide labels | 1 | 3, 6 |
 | Class-scale amplitude mixture | 1 | 6, 7 |
 | Train-only augmentation distribution shift | 1 | 6 |
 | Long-sequence join discontinuities | 4 | 5, 7 |
@@ -619,7 +619,7 @@ python -m detseg.aggregate_leaderboard \
 ## Priority Order
 
 1. Wave 0: label current artefact trust status.
-2. Wave 1: make `yolo_dataset_v3` canonical for single-segment work.
+2. Wave 1: make `data/yolo/canonical/yolo_dataset_v3` canonical for single-segment work.
 3. Wave 5: enforce chunked decimation metadata for any new long D>1 run.
 4. Wave 4: regenerate smoother long-sequence datasets.
 5. Wave 6: add repeatable audit CLI and training preflight.
@@ -630,7 +630,7 @@ they mostly improve metadata and label-quality reporting.
 
 ## Residual Risks
 
-- `yolo_dataset_v3` labels are detector-generated, not manual ground truth.
+- `data/yolo/canonical/yolo_dataset_v3` labels are detector-generated, not manual ground truth.
   Strong tracking ratios support them, but detector gate choices still define
   the annotation policy.
 - Smoother long-sequence joins may change the benchmark task distribution. Old

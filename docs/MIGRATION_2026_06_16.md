@@ -15,7 +15,7 @@ layout. No datasets or checkpoints were deleted.
 | Detection outputs | `detseg_output_*c1*`, detection roots | `outputs/detection/` |
 | Segmentation outputs | `detseg_output_*seg*` | `outputs/segmentation/` |
 | Decimation outputs | `detseg_output_decim*`, `detseg_output_wave8*`, long eval | `outputs/decimation/` |
-| Historical phase outputs | `detseg_output_phase*`, combined output | `outputs/legacy/` |
+| Historical outputs | `detseg_output_phase*`, combined output, retired scratch/eval decimation roots | `outputs/legacy/` |
 | Audits | `audit_reports`, root `*_audit.json`, `*_preflight.json` | `outputs/audits/` |
 | Visualizations | `visualizations`, comparison PDFs | `outputs/figures/` |
 | Logs | `logs` | `outputs/logs/` |
@@ -24,4 +24,6 @@ layout. No datasets or checkpoints were deleted.
 | Visualization scripts | root visualization scripts | `scripts/visualization/` |
 | Project docs | root method/dataset/experiment docs | `docs/` |
 
-Compatibility symlinks were created for high-use former paths. The current alias registry is `docs/COMPATIBILITY_ALIASES.md`.
+Compatibility symlinks were created for high-use former paths. Root output/log
+aliases were retired on 2026-06-29 to keep the repository root clean. The
+current alias registry is `docs/COMPATIBILITY_ALIASES.md`.

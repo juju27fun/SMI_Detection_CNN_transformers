@@ -23,12 +23,12 @@ as primary evidence without first updating this registry.
 | Hard C1 detection outputs | `outputs/detection/detseg_output_Particles2SNR_F_c1_4class_lim10` | May be reported with dataset status disclosed. |
 | Hard C1 segmentation outputs | `outputs/segmentation/detseg_output_Particles2SNR_F_c1_4class_lim10_segmentation` | May be reported with dataset status disclosed. |
 | Corrected long-sequence decimation outputs | `outputs/decimation/detseg_output_decim_long` | Primary only for runs recording `decim_segment_length=16384`. |
+| Current cross-task aggregation outputs | `outputs/combined/detseg_output_combined` | Preferred location for newly aggregated detection/segmentation leaderboards. |
 | Wave 8 post-bandpass decimation outputs | `outputs/decimation/detseg_output_wave8_postbandpass_50ep` | Candidate paper evidence if launch/audit metadata match the current policy. |
 | Dataset audits and preflight reports | `outputs/audits/` | Required supporting evidence for any dataset or rerun claim. |
 
 ## Exclusions
 
-- Do not use `data/yolo/legacy/yolo_dataset` as a primary dataset.
 - Do not use `data/yolo/legacy/yolo_dataset_long` for primary long-sequence claims.
 - Do not report D>1 long-sequence runs as corrected unless their JSON metadata
   records `decim_segment_length=16384`.

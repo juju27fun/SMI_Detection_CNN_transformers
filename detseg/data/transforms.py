@@ -5,7 +5,7 @@ P0 reference (P0/train.py:80-127) into the P1 package so DataLoader
 worker subprocesses do not depend on a sibling-project import path.
 
 The default ``native_length`` is 65 536 to match the long-sequence
-detection dataset (``yolo_dataset_long/``, nseq=4); the original P0
+detection dataset (``data/yolo/legacy/yolo_dataset_long/``, nseq=4); the original P0
 default of 16 384 is preserved by passing it explicitly.
 """
 

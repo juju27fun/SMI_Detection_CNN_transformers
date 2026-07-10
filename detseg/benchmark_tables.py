@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import csv
 import json
+import math
 import pathlib
+import statistics
 from typing import Callable
 
 
@@ -50,7 +53,11 @@ def _load_records(runs_dir: pathlib.Path) -> list[dict]:
 
 def aggregate_results(output_dir: str, spec: BenchmarkTableSpec) -> None:
     """Load run JSONs and write summary CSVs plus a Markdown leaderboard."""
-    import pandas as pd
+    try:
+        import pandas as pd
+    except ImportError:
+        _aggregate_results_no_pandas(output_dir, spec)
+        return
 
     out = pathlib.Path(output_dir)
     runs_dir = out / "runs"
@@ -93,6 +100,110 @@ def aggregate_results(output_dir: str, spec: BenchmarkTableSpec) -> None:
 
     leaderboard_path = out / "leaderboard.md"
     _write_leaderboard(agg_df, df, spec, leaderboard_path)
+    print(f"Leaderboard written to {leaderboard_path}")
+
+
+def _float_or_none(value) -> float | None:
+    if value is None:
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(out):
+        return None
+    return out
+
+
+def _write_csv(path: pathlib.Path, rows: list[dict], cols: list[str]) -> None:
+    with path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=cols)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({col: row.get(col, "") for col in cols})
+
+
+def _aggregate_results_no_pandas(output_dir: str, spec: BenchmarkTableSpec) -> None:
+    out = pathlib.Path(output_dir)
+    runs_dir = out / "runs"
+    if not runs_dir.exists():
+        print(f"No runs directory at {runs_dir}, nothing to aggregate.")
+        return
+
+    records = _load_records(runs_dir)
+    if not records:
+        print("No JSON result files found.")
+        return
+
+    per_run_cols = [
+        col for col in spec.per_run_cols if any(col in record for record in records)
+    ]
+    per_run_rows = sorted(
+        ({col: record.get(col) for col in per_run_cols} for record in records),
+        key=lambda row: (str(row.get(spec.group_col, "")), int(row.get("seed") or 0)),
+    )
+    per_run_csv = out / "summary.csv"
+    _write_csv(per_run_csv, per_run_rows, per_run_cols)
+    print(f"\nPer-run summary written to {per_run_csv}")
+
+    numeric_cols = [
+        col for col in spec.numeric_cols if any(col in record for record in records)
+    ]
+    groups: dict[str, list[dict]] = {}
+    for record in records:
+        groups.setdefault(str(record.get(spec.group_col)), []).append(record)
+
+    agg_rows = []
+    for group_value, group_records in groups.items():
+        row = {spec.group_col: group_value, "num_seeds": len(group_records)}
+        for col in numeric_cols:
+            values = [
+                value
+                for value in (_float_or_none(record.get(col)) for record in group_records)
+                if value is not None
+            ]
+            if not values:
+                continue
+            row[f"{col}_mean"] = round(statistics.mean(values), 4)
+            if len(values) > 1:
+                row[f"{col}_std"] = round(statistics.stdev(values), 4)
+        agg_rows.append(row)
+
+    sort_col = f"{spec.sort_metric}_mean"
+    agg_rows.sort(
+        key=lambda row: row.get(sort_col, float("inf") if spec.sort_ascending else float("-inf")),
+        reverse=not spec.sort_ascending,
+    )
+    agg_cols = [spec.group_col, "num_seeds"]
+    for col in numeric_cols:
+        agg_cols.append(f"{col}_mean")
+        if any(f"{col}_std" in row for row in agg_rows):
+            agg_cols.append(f"{col}_std")
+    agg_csv = out / spec.aggregate_filename
+    _write_csv(agg_csv, agg_rows, agg_cols)
+    print(f"\nAggregated summary written to {agg_csv}")
+
+    leaderboard_path = out / "leaderboard.md"
+    with leaderboard_path.open("w", encoding="utf-8") as f:
+        f.write(f"# {spec.title}\n\n")
+        f.write(f"Generated: {datetime.now().isoformat(timespec='seconds')}\n\n")
+        f.write(
+            f"Runs: {len(records)} | {spec.header_label}: {len(groups)} | "
+            f"Seeds per {spec.group_label}: {max(len(v) for v in groups.values())}\n\n"
+        )
+        f.write(f"{spec.sorted_by_text}\n\n")
+        headers = ["Rank", spec.group_label.title(), *[h for h, _ in spec.leaderboard_cols]]
+        f.write("| " + " | ".join(headers) + " |\n")
+        f.write("|" + "|".join(["---"] * len(headers)) + "|\n")
+        for rank, row in enumerate(agg_rows, 1):
+            values = [str(rank), str(row[spec.group_col])]
+            for _header, key in spec.leaderboard_cols:
+                if key in {"params", "macs"}:
+                    values.append(_fmt_int_like(row.get(f"{key}_mean")))
+                else:
+                    values.append(_fmt_metric(row, key))
+            f.write("| " + " | ".join(values) + " |\n")
+        f.write("\n")
     print(f"Leaderboard written to {leaderboard_path}")
 
 

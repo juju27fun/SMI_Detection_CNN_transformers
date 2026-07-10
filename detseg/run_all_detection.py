@@ -79,13 +79,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--postprocess-scaling-device", choices=["cpu", "cuda"],
                    default="cpu",
                    help="Device used by postprocess for the input-length sweep.")
-    p.add_argument("--data-dir", type=str, default="yolo_dataset_v3")
+    p.add_argument("--data-dir", type=str, default="data/yolo/canonical/yolo_dataset_v3")
     p.add_argument("--data-audit", choices=["off", "warn", "strict"], default=None,
                    help="Forward --data-audit to train_detection. Omit to use "
                         "the trainer default warning preflight.")
     p.add_argument("--data-audit-max-long-samples", type=int, default=None,
                    help="Forward --data-audit-max-long-samples to train_detection.")
-    p.add_argument("--output-dir", type=str, default="detseg_output")
+    p.add_argument("--output-dir", type=str, default="outputs/detection/detseg_output")
     p.add_argument("--wandb-offline", action="store_true")
     p.add_argument("--no-wandb", action="store_true")
     p.add_argument("--aggregate-only", action="store_true",

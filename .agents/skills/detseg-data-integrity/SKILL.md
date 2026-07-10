@@ -1,13 +1,14 @@
 ---
 name: detseg-data-integrity
-description: Use for P1 dataset generation, signal filtering, decimation, concatenation, visualization discrepancies, label integrity, manifest checks, and any change that can affect signal or label reliability.
+description: Use for P1 dataset generation, data loading, pre-training gates, signal filtering, decimation, concatenation, visualization/export discrepancies, label integrity, manifest checks, and any change that can affect signal or label reliability.
 ---
 
 # Detseg Data Integrity
 
 Use this skill whenever work touches data generation, dataset loading,
 normalization, augmentation, filtering, decimation, long-sequence assembly,
-visualization, or conclusions drawn from generated datasets.
+visualization, exported predictions, SNR/decimation sweeps, preflight gates,
+or conclusions drawn from generated datasets.
 
 ## Core Rule
 
@@ -66,6 +67,19 @@ visual inspection alone.
      when chunked filtering is intended.
    - Legacy decimation JSONs without `decim_segment_length` should be interpreted
      as global FFT decimation.
+   - `AdaptiveBandpassDecimate` performs FFT bandpass plus strided slicing; for
+     concatenated long signals, use chunked filtering to avoid leakage across
+     artificial joins.
+   - Training preflight uses `detseg.preflight_data_gate`; keep its checks
+     non-destructive and fail early only in strict mode.
+
+8. **Export/visualization fidelity**
+   - `detseg.export_predictions`, `scripts/visualization/visualize_predictions.py`,
+     and boundary visualizations must use the same split, normalization,
+     decimation, class mapping, and checkpoint metadata as the run under review.
+   - Preflight export checks should catch missing checkpoints, missing sibling
+     JSON metadata, mismatched class counts, and incompatible postprocess/rebuild
+     settings before generating large prediction artifacts.
 
 ## Before/After Method
 
@@ -83,6 +97,16 @@ For any proposed pipeline change:
   - join metrics for long sequences,
   - tracking-ratio pass fraction.
 
+## Current Entry Points
+
+- Single-segment metadata/count audit: `python -m detseg.audit_dataset --data-dir <dataset> --strict`
+- Long-sequence audit: `python -m detseg.audit_long_sequence --data-dir <dataset> --strict`
+- Training preflight gate: `python -m detseg.preflight_data_gate --data-dir <dataset> --mode warn|strict`
+- Decimation validation: `python -m detseg.validate_decim_rerun`
+- Saturation/artifact audit: `python -m detseg.audit_saturation_artifacts`
+- Audited long metadata: `python -m detseg.create_audited_long_metadata`
+- SNR/long-sequence analysis: `python -m detseg.map_long_sequence_snr` and `python -m detseg.predictions_vs_snr`
+
 ## Reporting
 
 Summaries must distinguish:
@@ -94,3 +118,5 @@ Summaries must distinguish:
 
 Prefer writing durable findings to `DATASET_PIPELINE_AUDIT.md` or a clearly
 named follow-up audit report when the task is investigative.
+
+Use `docs/datasets/DATA_INTEGRITY_TESTING_METHODOLOGY.md` as the methodology source when writing or updating durable audit reports.

@@ -57,13 +57,13 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Forward --macs-mode to train_segmentation.")
     p.add_argument("--skip-macs", action="store_true",
                    help="Forward --skip-macs to train_segmentation.")
-    p.add_argument("--data-dir", type=str, default="yolo_dataset_v3")
+    p.add_argument("--data-dir", type=str, default="data/yolo/canonical/yolo_dataset_v3")
     p.add_argument("--data-audit", choices=["off", "warn", "strict"], default=None,
                    help="Forward --data-audit to train_segmentation. Omit to use "
                         "the trainer default warning preflight.")
     p.add_argument("--data-audit-max-long-samples", type=int, default=None,
                    help="Forward --data-audit-max-long-samples to train_segmentation.")
-    p.add_argument("--output-dir", type=str, default="detseg_output_seg")
+    p.add_argument("--output-dir", type=str, default="outputs/segmentation/detseg_output_seg")
     p.add_argument("--wandb-offline", action="store_true")
     p.add_argument("--no-wandb", action="store_true")
     p.add_argument("--aggregate-only", action="store_true",

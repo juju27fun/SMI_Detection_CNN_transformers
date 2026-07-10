@@ -1,3 +1,10 @@
+# PF Calcul
+
+- For remote pfcalcul GPU work, read `PF_CALCUL_JUPYTER_FIRST_AGENT_PROMPT.md`
+  from this directory before launching anything.
+- For interactive/fast pfcalcul GPU execution, use the Jupyter RTX PRO runner.
+  Do not launch GPU training directly over SSH.
+
 # P1 Codex Instructions
 
 ## Project Snapshot
@@ -48,23 +55,23 @@
 ## Commands
 
 - Detection single run:
-  `python -m detseg.train_detection --backbone fcn1d --epochs 50 --batch-size 32 --lr 2e-3 --seed 42 --run-id run42 --data-dir yolo_dataset_v3 --output-dir detseg_output --wandb-offline`
+  `python -m detseg.train_detection --backbone fcn1d --epochs 50 --batch-size 32 --lr 2e-3 --seed 42 --run-id run42 --data-dir data/yolo/canonical/yolo_dataset_v3 --output-dir outputs/detection/detseg_output --wandb-offline`
 - Segmentation single run:
-  `python -m detseg.train_segmentation --model phasenet --epochs 50 --batch-size 32 --lr 2e-3 --seed 42 --run-id run42 --data-dir yolo_dataset_v3 --output-dir detseg_output_seg --wandb-offline`
+  `python -m detseg.train_segmentation --model phasenet --epochs 50 --batch-size 32 --lr 2e-3 --seed 42 --run-id run42 --data-dir data/yolo/canonical/yolo_dataset_v3 --output-dir outputs/segmentation/detseg_output_seg --wandb-offline`
 - Detection benchmark:
-  `python -m detseg.run_all_detection --backbones fcn1d,resnet1d,inception1d,tcn1d --seeds 42,123,7 --epochs 50 --output-dir detseg_output --wandb-offline`
+  `python -m detseg.run_all_detection --backbones fcn1d,resnet1d,inception1d,tcn1d --seeds 42,123,7 --epochs 50 --output-dir outputs/detection/detseg_output --wandb-offline`
 - Segmentation benchmark:
-  `python -m detseg.run_all_segmentation --models phasenet,ecg_delnet,ed_tcn,ms_tcn,patchtst,swin1d --seeds 42,123,7 --epochs 50 --output-dir detseg_output_seg --wandb-offline`
+  `python -m detseg.run_all_segmentation --models phasenet,ecg_delnet,ed_tcn,ms_tcn,patchtst,swin1d --seeds 42,123,7 --epochs 50 --output-dir outputs/segmentation/detseg_output_seg --wandb-offline`
 - Matched-budget segmentation benchmark:
-  `python -m detseg.run_all_segmentation --models phasenet,ecg_delnet,ed_tcn,ms_tcn,patchtst,swin1d --seeds 42,123,7 --epochs 50 --param-budget 2000000 --skip-macs --output-dir detseg_output_seg --wandb-offline`
+  `python -m detseg.run_all_segmentation --models phasenet,ecg_delnet,ed_tcn,ms_tcn,patchtst,swin1d --seeds 42,123,7 --epochs 50 --param-budget 2000000 --skip-macs --output-dir outputs/segmentation/detseg_output_seg --wandb-offline`
 - OOD for all checkpoints:
-  `python -m detseg.run_all_ood --detection-dir detseg_output --segmentation-dir detseg_output_seg`
+  `python -m detseg.run_all_ood --detection-dir outputs/detection/detseg_output --segmentation-dir outputs/segmentation/detseg_output_seg`
 - Dataset metadata/count audit:
-  `python -m detseg.audit_dataset --data-dir yolo_dataset_v3 --strict`
+  `python -m detseg.audit_dataset --data-dir data/yolo/canonical/yolo_dataset_v3 --strict`
 - Long-sequence integrity audit:
-  `python -m detseg.audit_long_sequence --data-dir yolo_dataset_long_smoke --strict`
+  `python -m detseg.audit_long_sequence --data-dir data/yolo/long_sequence/yolo_dataset_long_wave4 --strict`
 - Cross-task aggregation:
-  `python -m detseg.aggregate_leaderboard --detection-dir detseg_output --segmentation-dir detseg_output_seg --output-dir detseg_output_combined`
+  `python -m detseg.aggregate_leaderboard --detection-dir outputs/detection/detseg_output --segmentation-dir outputs/segmentation/detseg_output_seg --output-dir outputs/combined/detseg_output_combined`
 - Publication figures:
   `python -m detseg.plotting`
 - Smoke tests:
@@ -83,8 +90,8 @@
 - Training writes `<output_dir>/runs/<run_tag>.json`.
 - Checkpoints are saved as `<run_tag>_best.pth`.
 - Orchestrators write `summary.csv`, `summary_by_model.csv`, and `leaderboard.md`.
-- Cross-task aggregation writes the same files under `detseg_output_combined/`.
-- Paper figures are PDFs under `detseg_output_combined/figures/`.
+- Cross-task aggregation writes the same files under `outputs/combined/detseg_output_combined/`.
+- Paper figures are PDFs under `outputs/combined/detseg_output_combined/figures/`.
 
 ## Verification
 

@@ -18,7 +18,7 @@ natively and segmentation produces via `mask_to_intervals` +
 row retains the task-native score (`test_mAP@0.5` for detection,
 `test_mIoU` for segmentation) under `primary_metric_value`.
 
-Outputs (into `--output-dir`, default `detseg_output_combined`):
+Outputs (into `--output-dir`, default `outputs/combined/detseg_output_combined`):
 
     1. summary.csv            — one row per (task, model, seed)
     2. summary_by_model.csv   — aggregated mean/std across seeds
@@ -28,9 +28,9 @@ Usage
 -----
     python -m detseg.aggregate_leaderboard
     python -m detseg.aggregate_leaderboard \
-        --detection-dir detseg_output \
-        --segmentation-dir detseg_output_seg \
-        --output-dir detseg_output_combined
+        --detection-dir outputs/detection/detseg_output \
+        --segmentation-dir outputs/segmentation/detseg_output_seg \
+        --output-dir outputs/combined/detseg_output_combined
 """
 
 from __future__ import annotations
@@ -67,9 +67,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Cross-task leaderboard aggregator (Phase 4)."
     )
-    p.add_argument("--detection-dir", type=str, default="detseg_output")
-    p.add_argument("--segmentation-dir", type=str, default="detseg_output_seg")
-    p.add_argument("--output-dir", type=str, default="detseg_output_combined")
+    p.add_argument("--detection-dir", type=str, default="outputs/detection/detseg_output")
+    p.add_argument("--segmentation-dir", type=str, default="outputs/segmentation/detseg_output_seg")
+    p.add_argument("--output-dir", type=str, default="outputs/combined/detseg_output_combined")
     return p
 
 

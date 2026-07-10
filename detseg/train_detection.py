@@ -1,6 +1,6 @@
 """YOLO 1D detection training entry point.
 
-Trains a backbone + YoloHead1D detector on `yolo_dataset_v3/` with W&B logging,
+Trains a backbone + YoloHead1D detector on `data/yolo/canonical/yolo_dataset_v3/` with W&B logging,
 cosine LR schedule, best-val checkpoint, and a post-test pass that reports
 mAP@{0.3, 0.5, 0.7} plus efficiency metrics (params, MACs, latency, RAM,
 state_dict size).
@@ -35,8 +35,12 @@ from datetime import datetime
 
 import numpy as np
 import torch
-import wandb
 from torch.utils.data import DataLoader
+
+try:
+    import wandb
+except ImportError:  # pragma: no cover - exercised on lean training envs.
+    wandb = None
 
 from detseg.data import AdaptiveBandpassDecimate, YoloSignalDataset, yolo_collate
 from detseg.losses import DETR1DLoss, FCOS1DLoss, Yolo1DLoss
@@ -263,7 +267,8 @@ def _build_parser() -> argparse.ArgumentParser:
     # Model
     p.add_argument("--backbone", type=str, default="fcn1d",
                    choices=["fcn1d", "resnet1d", "inception1d", "tcn1d",
-                            "conv1d_gap", "swin1d", "convnext1d", "patchtst"])
+                            "conv1d_gap", "swin1d", "convnext1d", "patchtst",
+                            "patchtst_pretrained", "moment_official"])
     p.add_argument("--head", type=str, default="yolo",
                    choices=["yolo", "fcos", "detr"],
                    help="Detection head: yolo (single-scale legacy), fcos (multi-scale "
@@ -283,7 +288,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--param-budget-tolerance", type=float, default=0.2,
                    help="Acceptable relative deviation around --param-budget (default 0.2 = ±20%%).")
     # Data
-    p.add_argument("--data-dir", type=str, default="yolo_dataset_v3")
+    p.add_argument("--data-dir", type=str, default="data/yolo/canonical/yolo_dataset_v3")
     p.add_argument("--num-workers", type=int, default=2)
     p.add_argument("--data-audit", choices=["off", "warn", "strict"], default="warn",
                    help="Run the non-destructive pre-training data gate. "
@@ -304,7 +309,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         "When omitted, train_detection reads dataset.yaml "
                         "signal_lengths.source_segment when available. Filtering each "
                         "source segment independently avoids FFT leakage across "
-                        "artificial joins in yolo_dataset_long.")
+                        "artificial joins in data/yolo/legacy/yolo_dataset_long.")
     # Training
     p.add_argument("--epochs", type=int, default=50)
     p.add_argument("--batch-size", type=int, default=32)
@@ -320,6 +325,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--init-from-classif", type=str, default=None,
                    help="Path to a P0 classification checkpoint to warm-start the detection backbone. "
                         "Classifier-head weights are skipped automatically.")
+    p.add_argument("--patchtst-pretrained-mode", choices=["linear_probe", "full"],
+                   default="linear_probe",
+                   help="Only for --backbone patchtst_pretrained: freeze the HF encoder "
+                        "for a linear probe or fine-tune it end-to-end.")
+    p.add_argument("--patchtst-pretrained-cache-dir", type=str, default=None,
+                   help="Optional Hugging Face cache dir for patchtst_pretrained.")
+    p.add_argument("--moment-official-mode", choices=["linear_probe", "full"],
+                   default="linear_probe",
+                   help="Only for --backbone moment_official: freeze the MOMENT encoder "
+                        "for a linear probe or fine-tune it end-to-end.")
+    p.add_argument("--moment-official-cache-dir", type=str, default=None,
+                   help="Optional Hugging Face cache dir for moment_official.")
     p.add_argument("--weight-decay", type=float, default=1e-4)
     p.add_argument("--grad-clip-norm", type=float, default=1.0,
                    help="Max L2 norm for gradient clipping. 0 disables clipping. "
@@ -361,6 +378,10 @@ def _build_parser() -> argparse.ArgumentParser:
     # Decoding
     p.add_argument("--score-thresh", type=float, default=0.3)
     p.add_argument("--nms-iou", type=float, default=0.5)
+    p.add_argument("--latency-warmup", type=int, default=20,
+                   help="CPU latency warmup iterations used in the final efficiency report.")
+    p.add_argument("--latency-runs", type=int, default=200,
+                   help="CPU latency measurement iterations used in the final efficiency report.")
     p.add_argument("--collar-mode", choices=["absolute", "relative_duration"],
                    default="absolute",
                    help="Tolerance metric mode. 'absolute' uses fixed sample counts "
@@ -369,7 +390,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # Bookkeeping
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--run-id", type=str, default="run1")
-    p.add_argument("--output-dir", type=str, default="detseg_output")
+    p.add_argument("--output-dir", type=str, default="outputs/detection/detseg_output")
     p.add_argument("--wandb-offline", action="store_true")
     p.add_argument("--no-wandb", action="store_true",
                    help="Disable W&B entirely (dry-run).")
@@ -385,6 +406,20 @@ def _create_optimizer(model, args):
 
 def _create_scheduler(optimizer, args):
     return make_scheduler(optimizer, scheduler_config_from_args(args))
+
+
+def _result_backbone_name(args) -> str:
+    if args.backbone == "patchtst" and args.param_budget is not None:
+        return "patchtst_compact"
+    if args.backbone == "patchtst_pretrained":
+        if args.patchtst_pretrained_mode == "linear_probe":
+            return "patchtst_pretrained_frozen"
+        return "patchtst_pretrained_full"
+    if args.backbone == "moment_official":
+        if args.moment_official_mode == "linear_probe":
+            return "moment_official_frozen"
+        return "moment_official_full"
+    return args.backbone
 
 
 # ───────────────────────────────────────────────────────────────────
@@ -508,6 +543,7 @@ def main():
     )
 
     input_length = train_set[0][0].shape[-1]
+    result_backbone = _result_backbone_name(args)
 
     # ── Model ──
     backbone_kwargs = (
@@ -515,6 +551,24 @@ def main():
         if args.backbone in _SUPPORTS_FINAL_STRIDE
         else {}
     )
+    if args.backbone == "patchtst_pretrained":
+        backbone_kwargs.update(
+            {
+                "input_length": input_length,
+                "finetune_mode": args.patchtst_pretrained_mode,
+            }
+        )
+        if args.patchtst_pretrained_cache_dir:
+            backbone_kwargs["cache_dir"] = args.patchtst_pretrained_cache_dir
+    if args.backbone == "moment_official":
+        backbone_kwargs.update(
+            {
+                "input_length": input_length,
+                "finetune_mode": args.moment_official_mode,
+            }
+        )
+        if args.moment_official_cache_dir:
+            backbone_kwargs["cache_dir"] = args.moment_official_cache_dir
     budget_info = None
     if args.param_budget is not None:
         backbone_module, budget_info = scale_to_budget(
@@ -539,7 +593,12 @@ def main():
             head=args.head, num_queries=args.num_queries, use_fpn=args.fcos_use_fpn,
             **backbone_kwargs,
         ).to(device)
-    num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    total_params = sum(p.numel() for p in model.parameters())
+    frozen_params = total_params - trainable_params
+    # Keep ``num_params`` as the historical trainable-parameter field used by
+    # budgets and downstream aggregation.
+    num_params = trainable_params
     # Unified "strides" view across heads — used for config logging and for
     # head-agnostic decoder/loss wiring below.
     if hasattr(model, "strides"):
@@ -549,7 +608,11 @@ def main():
     else:
         strides_tuple = tuple(int(s) for s in model.backbone.strides)
     stride = strides_tuple[-1]
-    print(f"model: {args.backbone}+{args.head} detector | params={num_params:,} | strides={strides_tuple}")
+    print(
+        f"model: {result_backbone}+{args.head} detector | "
+        f"trainable_params={trainable_params:,} | total_params={total_params:,} | "
+        f"strides={strides_tuple}"
+    )
 
     # Optional classification-phase warm start — skips classifier head weights.
     if args.init_from_classif:
@@ -639,14 +702,17 @@ def main():
     # ── W&B ──
     if args.decim_factor > 1:
         run_tag = (
-            f"{args.backbone}-{args.head}-D{args.decim_factor}-"
+            f"{result_backbone}-{args.head}-D{args.decim_factor}-"
             f"seed{args.seed}-{args.run_id}"
         )
     else:
-        run_tag = f"{args.backbone}-{args.head}-seed{args.seed}-{args.run_id}"
+        run_tag = f"{result_backbone}-{args.head}-seed{args.seed}-{args.run_id}"
     config = {
-        "model_name": args.backbone,
+        "model_name": result_backbone,
         "model_size_params": num_params,
+        "trainable_params": trainable_params,
+        "total_params": total_params,
+        "frozen_params": frozen_params,
         "model_macs": model_macs,
         "dataset": args.data_dir,
         "dataset_size": len(train_set),
@@ -657,7 +723,8 @@ def main():
         "seed": args.seed,
         "patience": args.patience,
         "task": "detection",
-        "backbone": args.backbone,
+        "backbone": result_backbone,
+        "backbone_factory": args.backbone,
         "head": args.head,
         "stride": stride,
         "strides": list(strides_tuple),
@@ -693,17 +760,28 @@ def main():
         "param_budget": args.param_budget,
         "param_budget_achieved": budget_info["params"] if budget_info else None,
         "param_budget_knob_value": budget_info["knob_value"] if budget_info else None,
+        "patchtst_pretrained_mode": (
+            args.patchtst_pretrained_mode if args.backbone == "patchtst_pretrained" else None
+        ),
+        "moment_official_mode": (
+            args.moment_official_mode if args.backbone == "moment_official" else None
+        ),
     }
+    pretrained_metadata = getattr(getattr(model, "backbone", model), "pretrained_metadata", None)
+    if pretrained_metadata is not None:
+        config["pretrained_metadata"] = pretrained_metadata
 
     if args.no_wandb:
         run = NullRun()
     else:
+        if wandb is None:
+            raise RuntimeError("wandb is not installed; rerun with --no-wandb")
         mode = "offline" if args.wandb_offline else "online"
         run = wandb.init(
             project=WANDB_PROJECT,
             config=config,
             group=args.backbone,
-            tags=["detection", args.head, f"seed{args.seed}"],
+            tags=["detection", result_backbone, args.head, f"seed{args.seed}"],
             name=run_tag,
             job_type="training",
             mode=mode,
@@ -715,6 +793,9 @@ def main():
         run.define_metric("val/loss", summary="min", goal="minimize")
 
     run.summary["model_size_params"] = num_params
+    run.summary["trainable_params"] = trainable_params
+    run.summary["total_params"] = total_params
+    run.summary["frozen_params"] = frozen_params
     run.summary["dataset_size"] = len(train_set)
     run.summary["decim_factor"] = args.decim_factor
     run.summary["decim_segment_length"] = decim_segment_length
@@ -723,7 +804,7 @@ def main():
         run.summary["model_macs"] = model_macs
 
     # ── Training loop ──
-    best_val_acc = 0.0   # val/accuracy = val/mAP@0.5
+    best_val_acc = float("-inf")   # val/accuracy = val/mAP@0.5
     best_epoch = 0
     epochs_without_improvement = 0
     total_start = time.time()
@@ -932,7 +1013,8 @@ def main():
     model_cpu.train(False)
     latency = measure_inference_latency(
         model_cpu, (1, 1, input_length), torch.device("cpu"),
-        warmup=20, n_runs=200,
+        warmup=max(0, int(args.latency_warmup)),
+        n_runs=max(1, int(args.latency_runs)),
     )
     del model_cpu
     peak_ram = measure_peak_ram(model, (1, 1, input_length), device)
@@ -953,13 +1035,30 @@ def main():
     # ── JSON result for offline aggregation ──
     result = {
         "run_tag": run_tag,
-        "backbone": args.backbone,
+        "backbone": result_backbone,
+        "backbone_factory": args.backbone,
         "head": args.head,
         "dataset": args.data_dir,
+        "train_samples": len(train_set),
+        "val_samples": len(val_set),
+        "test_samples": len(test_set),
+        "epochs": args.epochs,
+        "batch_size": args.batch_size,
+        "optimizer": args.optimizer,
+        "learning_rate": args.lr,
+        "weight_decay": args.weight_decay,
+        "scheduler": args.scheduler,
+        "amp": bool(args.amp),
         "param_budget": args.param_budget,
         "param_budget_achieved": budget_info["params"] if budget_info else None,
         "seed": args.seed,
         "params": num_params,
+        "trainable_params": trainable_params,
+        "total_params": total_params,
+        "frozen_params": frozen_params,
+        "moment_official_mode": (
+            args.moment_official_mode if args.backbone == "moment_official" else None
+        ),
         "macs": model_macs,
         "size_mb": round(size_mb, 3),
         "peak_ram_mb": round(peak_ram, 3),
@@ -1015,6 +1114,8 @@ def main():
         "test_confusion_at_f1": ext["confusion"],
         "timestamp": datetime.now().isoformat(timespec="seconds"),
     }
+    if pretrained_metadata is not None:
+        result["pretrained_metadata"] = pretrained_metadata
     json_path = runs_dir / f"{run_tag}.json"
     with open(json_path, "w") as f:
         json.dump(result, f, indent=2)

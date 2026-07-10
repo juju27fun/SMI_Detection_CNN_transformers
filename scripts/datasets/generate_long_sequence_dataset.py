@@ -5,14 +5,15 @@ by concatenating labelled particle segments under all in-group permutations,
 with laser-noise padding at every join to break event continuity.
 
 Inputs:
-  --source-dataset   Existing labelled YOLO dataset (default: ./yolo_dataset_v3)
+  --source-dataset   Existing labelled YOLO dataset
+                     (default: data/yolo/canonical/yolo_dataset_v3)
                      Each split's particle signals + labels are reused verbatim;
                      this preserves the v2-detector annotations and guarantees
                      no source segment leaks across the long-sequence splits.
   --noise-dir        Laser-noise pool (default: ../P0/data/Noise)
 
 Output:
-  yolo_dataset_long/
+  data/yolo/legacy/yolo_dataset_long/
     {train,val,test}/
       signals/long_{split}_{nnnnn}.npy   — concatenated signal, dtype=float64
       labels/long_{split}_{nnnnn}.txt    — YOLO 'cid center width' lines
@@ -533,14 +534,15 @@ def main():
     parser = argparse.ArgumentParser(
         description="Generate long-sequence YOLO dataset by concatenating "
                     "labelled segments under all in-group permutations.")
-    parser.add_argument("--source-dataset", type=str, default="./yolo_dataset_v3",
+    parser.add_argument("--source-dataset", type=str,
+                        default="data/yolo/canonical/yolo_dataset_v3",
                         help="Existing labelled YOLO dataset (default: "
-                             "./yolo_dataset_v3)")
+                             "data/yolo/canonical/yolo_dataset_v3)")
     parser.add_argument("--noise-dir", type=str,
                         default="/home/intern/Documents/Internship_jlb_2026/"
                                 "P0/data/Noise",
                         help="Laser-noise directory (default: P0/data/Noise)")
-    parser.add_argument("--output", type=str, default="./yolo_dataset_long",
+    parser.add_argument("--output", type=str, default="data/yolo/legacy/yolo_dataset_long",
                         help="Output directory")
     parser.add_argument("--nseq", type=int, default=4,
                         help="Number of segments per long sequence (default 4)")

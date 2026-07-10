@@ -9,7 +9,6 @@ paper claims.
 
 | Path | Legacy reason |
 | --- | --- |
-| `data/yolo/legacy/yolo_dataset` | Historical single-segment dataset with stale YAML counts and incomplete provenance. |
 | `data/yolo/legacy/yolo_dataset_long` | Historical long-sequence dataset with known join-discontinuity and RMS modulation risks. |
 
 ## Outputs
@@ -20,6 +19,8 @@ paper claims.
 | `outputs/legacy/detseg_output_phase4_v0` | Historical phase-style benchmark root. |
 | `outputs/legacy/detseg_output_phase4_v3` | Historical phase-style benchmark root. |
 | `outputs/legacy/detseg_output_combined` | Combined historical output root. |
+| `outputs/legacy/decimation/detseg_output_decim_long_zoo4_stage` | Historical staging run; not a primary decimation result. |
+| `outputs/legacy/decimation/detseg_output_long_eval` | Historical long-eval scratch output; not a primary decimation result. |
 
 ## Rule
 

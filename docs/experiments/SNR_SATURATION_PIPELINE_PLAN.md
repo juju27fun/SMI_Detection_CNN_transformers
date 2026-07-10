@@ -193,7 +193,7 @@ dropping.
 Bounded particles2SNR report:
 
 ```bash
-P0/.venv/bin/python particles2SNR_pipeline/run_dataset.py \
+P0/venv/bin/python particles2SNR_pipeline/run_dataset.py \
   --dataset-dir /tmp/particles2SNR_smoke_3x \
   --output-dir /tmp/particles2SNR_smoke_3x_out \
   --device cpu
@@ -232,13 +232,13 @@ Expected metadata in `dataset.yaml`:
 P0 Conv1DGAP SNR smoke:
 
 ```bash
-P0/.venv/bin/python P0/scripts/preflight_conv1dgap_snr.py \
+P0/venv/bin/python P0/scripts/preflight_conv1dgap_snr.py \
   --checkpoint /tmp/conv1dgap_smoke.pth \
   --data-dir /tmp/p0_snr_eval_smoke \
   --snr-csv /tmp/particles2SNR_smoke_out/snr_particles.csv \
   --output-json /tmp/p0_snr_eval_out/preflight.json
 
-P0/.venv/bin/python P0/scripts/conv1dgap_accuracy_vs_snr.py \
+P0/venv/bin/python P0/scripts/conv1dgap_accuracy_vs_snr.py \
   --checkpoint /tmp/conv1dgap_smoke.pth \
   --data-dir /tmp/p0_snr_eval_smoke \
   --snr-csv /tmp/particles2SNR_smoke_out/snr_particles.csv \
@@ -468,10 +468,10 @@ Validation artifacts:
 - `/tmp/codex_019e503a_p1_long_keep`
 - `/tmp/codex_019e503a_p1_long_drop_source`
 
-### P1 Replace Validation On `yolo_dataset_v3`
+### P1 Replace Validation On `data/yolo/canonical/yolo_dataset_v3`
 
 The controlled fixture was followed by a bounded validation directly from
-`P1/yolo_dataset_v3`, written to
+`P1/data/yolo/canonical/yolo_dataset_v3`, written to
 `/tmp/codex_019e503a_p1_long_replace_v3_bounded`. The run used
 `--saturation-management --saturation-policy replace`, `nseq=4`, `3` groups per
 split, and `max_perms=2`.
@@ -495,7 +495,7 @@ split, and `max_perms=2`.
     interior mismatches
 
 Interpretation: the `replace` recommendation now holds outside the controlled
-fixture. On the bounded `yolo_dataset_v3` validation, saturation replacement
+fixture. On the bounded `data/yolo/canonical/yolo_dataset_v3` validation, saturation replacement
 does not remove labels or source segments and remains compatible with the
 saturation-aware long-sequence audit.
 
@@ -600,7 +600,8 @@ Artifacts:
 
 ### P1 Expanded Prediction-vs-SNR Validation
 
-A larger bounded `replace` dataset was generated from `P1/yolo_dataset_v3` at
+A larger bounded `replace` dataset was generated from
+`P1/data/yolo/canonical/yolo_dataset_v3` at
 `/tmp/codex_019e503a_p1_long_replace_v3_15g2p` with `15` groups per split and
 `max_perms=2`.
 
@@ -753,7 +754,7 @@ remain untouched.
 Use the project venv because the system `python3` may not have `torch`.
 
 ```bash
-P0/.venv/bin/python particles2SNR_pipeline/run_dataset.py \
+P0/venv/bin/python particles2SNR_pipeline/run_dataset.py \
   --dataset-dir particle_detector/test \
   --output-dir particles2SNR_pipeline/output/full_particle_test \
   --device cpu
@@ -803,9 +804,9 @@ python3 particles2SNR_pipeline/saturation_cleaning.py particle_detector/test \
 Use a new output directory to avoid overwriting existing datasets.
 
 ```bash
-python3 P1/generate_long_sequence_dataset.py \
-  --source-dataset P1/yolo_dataset_v3 \
-  --output P1/yolo_dataset_long_saturation_managed \
+python3 P1/scripts/datasets/generate_long_sequence_dataset.py \
+  --source-dataset P1/data/yolo/canonical/yolo_dataset_v3 \
+  --output P1/data/yolo/long_sequence/yolo_dataset_long_saturation_managed \
   --noise-dir P0/data/Noise \
   --saturation-management \
   --saturation-policy replace \
@@ -820,8 +821,8 @@ Then audit retained labels:
 
 ```bash
 python3 P1/detseg/audit_saturation_artifacts.py \
-  P1/yolo_dataset_long_saturation_managed \
-  --output-json P1/yolo_dataset_long_saturation_managed/saturation_post_audit.json \
+  P1/data/yolo/long_sequence/yolo_dataset_long_saturation_managed \
+  --output-json P1/data/yolo/long_sequence/yolo_dataset_long_saturation_managed/saturation_post_audit.json \
   --strict
 ```
 
@@ -840,13 +841,13 @@ python3 P0/scripts/conv1dgap_accuracy_vs_snr.py \
 If only a checkpoint exists:
 
 ```bash
-P0/.venv/bin/python P0/scripts/preflight_conv1dgap_snr.py \
+P0/venv/bin/python P0/scripts/preflight_conv1dgap_snr.py \
   --checkpoint P0/results/kernel_length_decim_sweep_3fam/checkpoints/Conv1DGAP-L-k49-L16384-decim-dataset_doublet-tier1-seed42/best_model.pth \
   --data-dir particle_detector/test \
   --snr-csv particles2SNR_pipeline/output/full_particle_test/snr_particles.csv \
   --output-json P0/results/snr_accuracy/preflight.json
 
-P0/.venv/bin/python P0/scripts/conv1dgap_accuracy_vs_snr.py \
+P0/venv/bin/python P0/scripts/conv1dgap_accuracy_vs_snr.py \
   --checkpoint P0/results/kernel_length_decim_sweep_3fam/checkpoints/Conv1DGAP-L-k49-L16384-decim-dataset_doublet-tier1-seed42/best_model.pth \
   --data-dir particle_detector/test \
   --snr-csv particles2SNR_pipeline/output/full_particle_test/snr_particles.csv \

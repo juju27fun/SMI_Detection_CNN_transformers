@@ -1,0 +1,58 @@
+{
+  "outputs/detection/detseg_output_Particles2SNR_F_c1_3class": {
+    "phase": "Detection benchmark",
+    "method": "multi-seed training comparison",
+    "training_type": "supervised YOLO-style 1D detection",
+    "status": "historical",
+    "what_we_wanted_to_prove": "Compare the main detector backbones on the earlier 3-class C1 dataset and keep a traceable baseline before the 4-class limited dataset became the preferred reporting target.",
+    "notes": "Historical evidence only; prefer the current 4-class hard C1 outputs for paper-facing claims."
+  },
+  "outputs/detection/detseg_output_Particles2SNR_F_c1_4class_lim10": {
+    "phase": "Detection benchmark",
+    "method": "training comparison",
+    "training_type": "supervised YOLO-style 1D detection",
+    "status": "canonical candidate",
+    "what_we_wanted_to_prove": "Measure detector performance on the hard C1 4-class limited dataset and identify the strongest backbone under the current reporting setup.",
+    "notes": "Listed in docs/CANONICAL_ARTIFACTS.md; report with dataset status disclosed."
+  },
+  "outputs/detection/detseg_output_particles2SNR_c1_4class_lim10": {
+    "phase": "Detection benchmark",
+    "method": "partial training comparison",
+    "training_type": "supervised YOLO-style 1D detection",
+    "status": "historical compatibility",
+    "what_we_wanted_to_prove": "Retain the lowercase historical C1 naming variant so older detection comparisons can be audited against the preferred uppercase F C1 dataset naming.",
+    "notes": "Compatibility output; prefer outputs/detection/detseg_output_Particles2SNR_F_c1_4class_lim10 for current claims."
+  },
+  "outputs/detection/detseg_output_particles2SNR_c1_detection_gpu": {
+    "phase": "Detection benchmark",
+    "method": "GPU training probe",
+    "training_type": "supervised YOLO-style 1D detection",
+    "status": "exploratory",
+    "what_we_wanted_to_prove": "Check GPU training viability and capture early C1 detector results for traceability.",
+    "notes": "Exploratory output; not listed as primary paper evidence."
+  },
+  "outputs/detection/patchtst_pretrained_direct_20260702": {
+    "phase": "Detection benchmark",
+    "method": "pretrained-vs-scratch comparison",
+    "training_type": "YOLO detection head with PatchTST scratch, compact, frozen-pretrained, and full-finetune variants",
+    "status": "experimental",
+    "what_we_wanted_to_prove": "Test whether direct PatchTST pretraining transfer improves hard C1 detection compared with scratch and compact PatchTST baselines.",
+    "notes": "Experimental SSL/downstream comparison. docs/CANONICAL_ARTIFACTS.md warns not to describe local P1 patchtst or swin1d runs as pretrained unless the run metadata explicitly supports that claim."
+  },
+  "outputs/decimation/detseg_output_decim_long": {
+    "phase": "Long-sequence decimation benchmark",
+    "method": "decimation sweep",
+    "training_type": "supervised YOLO-style 1D detection across decimation factors",
+    "status": "canonical candidate",
+    "what_we_wanted_to_prove": "Measure how detector accuracy and efficiency change as long 65,536-sample inputs are decimated, while separating corrected chunked decimation from legacy global FFT behavior.",
+    "notes": "Listed in docs/CANONICAL_ARTIFACTS.md; primary only for D>1 runs recording decim_segment_length=16384."
+  },
+  "outputs/decimation/detseg_output_wave8_postbandpass_50ep": {
+    "phase": "Long-sequence decimation benchmark",
+    "method": "post-bandpass decimation sweep",
+    "training_type": "supervised YOLO-style 1D detection across decimation factors",
+    "status": "candidate",
+    "what_we_wanted_to_prove": "Evaluate the Wave 8 post-bandpass audited long-sequence dataset under the decimation sweep and compare the accuracy/efficiency tradeoff against earlier long-sequence outputs.",
+    "notes": "Listed as candidate paper evidence if launch and audit metadata match the current policy."
+  }
+}
