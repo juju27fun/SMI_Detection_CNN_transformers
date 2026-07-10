@@ -152,7 +152,7 @@ class YoloSignalDataset(Dataset):
     ----------
     root : str | Path
         Path to a YOLO dataset split directory, for example
-        `data/yolo/canonical/yolo_dataset_v3/<split>/` (must contain
+        `datasets/processed/yolo-v3/v1/<split>/` (must contain
         `signals/` and `labels/`).
     normalize : bool, default True
         Per-signal z-score normalization.

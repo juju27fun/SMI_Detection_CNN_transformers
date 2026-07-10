@@ -1,7 +1,7 @@
 """Global OOD orchestrator for Phase 4.
 
-Walks both `outputs/detection/detseg_output/` and
-`outputs/segmentation/detseg_output_seg/` for `*_best.pth`
+Walks both `artifacts/SMI_Detection_CNN_transformers/detection/detseg_output/` and
+`artifacts/SMI_Detection_CNN_transformers/segmentation/detseg_output_seg/` for `*_best.pth`
 checkpoints and shells out to `python -m detseg.run_ood` for each one
 that does not already have a sibling `*_best_ood.json`.
 
@@ -34,11 +34,11 @@ import sys
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Global OOD sweep orchestrator.")
-    p.add_argument("--detection-dir", type=str, default="outputs/detection/detseg_output",
+    p.add_argument("--detection-dir", type=str, default="artifacts/SMI_Detection_CNN_transformers/detection/detseg_output",
                    help="Directory containing detection *_best.pth checkpoints.")
-    p.add_argument("--segmentation-dir", type=str, default="outputs/segmentation/detseg_output_seg",
+    p.add_argument("--segmentation-dir", type=str, default="artifacts/SMI_Detection_CNN_transformers/segmentation/detseg_output_seg",
                    help="Directory containing segmentation *_best.pth checkpoints.")
-    p.add_argument("--data-dir", type=str, default="data/yolo/canonical/yolo_dataset_v3")
+    p.add_argument("--data-dir", type=str, default="datasets/processed/yolo-v3/v1")
     p.add_argument("--split", type=str, default="test", choices=["test", "val"])
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--num-workers", type=int, default=2)

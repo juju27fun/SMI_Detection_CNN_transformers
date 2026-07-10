@@ -15,16 +15,10 @@ Output: YOLO-formatted dataset with signals/ and labels/ directories.
 import argparse
 import csv
 import os
-import pathlib
-import sys
 import numpy as np
 from scipy.signal import hilbert
 from sklearn.model_selection import train_test_split
 import yaml
-
-P1_ROOT = pathlib.Path(__file__).resolve().parents[2]
-if str(P1_ROOT) not in sys.path:
-    sys.path.insert(0, str(P1_ROOT))
 
 from detseg.data.event_detection import (
     FFT_calc,
@@ -384,11 +378,11 @@ def _audit_tracking_quality(
 def main():
     parser = argparse.ArgumentParser(
         description="Generate 1D YOLO dataset for particle event detection")
-    parser.add_argument("--output", type=str, default="data/yolo/legacy/yolo_dataset",
+    parser.add_argument("--output", type=str, default="datasets/interim/SMI_Detection_CNN_transformers/yolo-candidate",
                         help="Output directory")
     parser.add_argument("--data_root", type=str, default=".",
                         help="Root dir containing particle folders")
-    parser.add_argument("--noise_dir", type=str, default="../P0/data/Noise",
+    parser.add_argument("--noise_dir", type=str, default="datasets/processed/noise/v1",
                         help="Noise directory (relative to data_root)")
     parser.add_argument("--fs", type=int, default=2_000_000,
                         help="Sampling frequency in Hz")

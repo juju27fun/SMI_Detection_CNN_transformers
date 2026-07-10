@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 
-DEFAULT_ROOTS = (Path("outputs/detection"), Path("outputs/decimation"))
+DEFAULT_ROOTS = (Path("artifacts/SMI_Detection_CNN_transformers/detection"), Path("artifacts/SMI_Detection_CNN_transformers/decimation"))
 CONTEXT_PATH = Path("docs/experiments/output_run_card_context.json")
 CANONICAL_PATH = Path("docs/CANONICAL_ARTIFACTS.md")
 CARD_NAME = "RUN_CARD.md"

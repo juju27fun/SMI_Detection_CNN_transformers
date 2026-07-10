@@ -12,17 +12,12 @@ import csv
 import json
 import pathlib
 import re
-import sys
 from types import SimpleNamespace
 from typing import Iterable
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset
-
-P1_ROOT = pathlib.Path(__file__).resolve().parents[1]
-if str(P1_ROOT) not in sys.path:
-    sys.path.insert(0, str(P1_ROOT))
 
 from detseg.data import AdaptiveBandpassDecimate, YoloSignalDataset, yolo_collate  # noqa: E402
 from detseg.metrics import (  # noqa: E402

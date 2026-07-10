@@ -29,8 +29,6 @@ from __future__ import annotations
 import argparse
 import csv
 import os
-import pathlib
-import sys
 from collections import defaultdict
 
 import matplotlib
@@ -40,10 +38,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import yaml
 from scipy.signal import hilbert
-
-P1_ROOT = pathlib.Path(__file__).resolve().parents[2]
-if str(P1_ROOT) not in sys.path:
-    sys.path.insert(0, str(P1_ROOT))
 
 from detseg.data.event_detection import FFT_calc, butter_bandpass_filter
 
@@ -444,7 +438,7 @@ def enrich_yaml(
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
-        "--dataset", type=str, default="yolo_dataset_v2_fixed2",
+        "--dataset", type=str, default="datasets/processed/yolo-v3/v1",
         help="Path to the dataset directory.",
     )
     args = p.parse_args()

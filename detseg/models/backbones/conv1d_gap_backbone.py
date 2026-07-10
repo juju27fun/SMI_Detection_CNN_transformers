@@ -9,21 +9,13 @@ AvgPool1d reducers on the same feature map.
 
 from __future__ import annotations
 
-import pathlib
-import sys
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from detseg.models.backbones.base import Backbone1D
 
-# Make P0 importable.
-_P0 = pathlib.Path(__file__).resolve().parents[4] / "P0"
-if str(_P0) not in sys.path:
-    sys.path.insert(0, str(_P0))
-
-from models.conv1d_gap import Conv1DGAPClassifier  # noqa: E402
+from p0.models.conv1d_gap import Conv1DGAPClassifier
 
 _NATIVE_STRIDE = 8
 

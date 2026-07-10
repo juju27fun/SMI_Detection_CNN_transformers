@@ -10,7 +10,7 @@ matrix in this sweep.
 Dataset status note: after the 2026-05-07 Wave 5 integrity audit, historical
 long-sequence D>1 runs without ``decim_segment_length`` in their JSON metadata
 must be treated as legacy/global FFT decimation. New D>1 long-sequence runs
-should use ``data/yolo/long_sequence/yolo_dataset_long_wave4`` and record
+should use ``datasets/processed/yolo-long-wave4/v1`` and record
 ``decim_segment_length=16384``
 or another audited source-segment length.
 
@@ -79,7 +79,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--decim-segment-length", type=int, default=None,
                    help="Optional source segment length forwarded to train_detection "
                         "for chunk-wise decimation. Omit to infer from dataset.yaml.")
-    p.add_argument("--data-dir", type=str, default="data/yolo/long_sequence/yolo_dataset_long_wave4",
+    p.add_argument("--data-dir", type=str, default="datasets/processed/yolo-long-wave4/v1",
                    help="Long-sequence dataset root. Default is the Wave 4 "
                         "validated dataset; pass data/yolo/legacy/yolo_dataset_long "
                         "only for explicit legacy comparisons.")
@@ -88,7 +88,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         "the trainer default warning preflight.")
     p.add_argument("--data-audit-max-long-samples", type=int, default=None,
                    help="Forward --data-audit-max-long-samples to train_detection.")
-    p.add_argument("--output-dir", type=str, default="outputs/decimation/detseg_output_decim_long")
+    p.add_argument("--output-dir", type=str, default="artifacts/SMI_Detection_CNN_transformers/decimation/detseg_output_decim_long")
     p.add_argument("--amp", action="store_true",
                    help="Forward --amp to every launched run.")
     p.add_argument("--grad-clip-norm", type=float, default=None,

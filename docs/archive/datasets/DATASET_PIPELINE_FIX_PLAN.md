@@ -11,7 +11,7 @@ dataset or preprocessing risks.
 
 ## Goals
 
-- Make `data/yolo/canonical/yolo_dataset_v3` the trusted single-segment baseline.
+- Make `datasets/processed/yolo-v3/v1` the trusted single-segment baseline.
 - Stop relying on legacy `removed legacy single-segment dataset` counts or undocumented provenance.
 - Regenerate or replace long-sequence datasets when waveform realism matters.
 - Invalidate or rerun old D>1 decimation results affected by global FFT leakage.
@@ -47,7 +47,7 @@ defaults for Wave 1. No training defaults or datasets were changed in this wave.
 1. Create a dataset status registry.
    - Add a small tracked document or YAML registry such as
      `DATASET_STATUS.md`.
-   - Mark `data/yolo/canonical/yolo_dataset_v3` as `trusted_single_segment`.
+   - Mark `datasets/processed/yolo-v3/v1` as `trusted_single_segment`.
    - Mark `removed legacy single-segment dataset` as `removed_legacy_single_segment`.
    - Mark `data/yolo/legacy/yolo_dataset_long` and `data/yolo/legacy/yolo_dataset_long_smoke` as
      `structurally_valid_waveform_risk`.
@@ -63,7 +63,7 @@ defaults for Wave 1. No training defaults or datasets were changed in this wave.
    the current canonical data.
    - Search CLI defaults, scripts, README snippets, run JSON templates, and
      orchestration configs.
-   - Prefer changing examples/defaults to `data/yolo/canonical/yolo_dataset_v3` only after Wave 1
+   - Prefer changing examples/defaults to `datasets/processed/yolo-v3/v1` only after Wave 1
      confirms no training code assumes the old path.
 
 ### Acceptance Criteria
@@ -75,18 +75,18 @@ defaults for Wave 1. No training defaults or datasets were changed in this wave.
 ### Suggested Checks
 
 ```bash
-rg -n "removed legacy single-segment dataset|data/yolo/canonical/yolo_dataset_v3|decim_segment_length|decimation" \
+rg -n "removed legacy single-segment dataset|datasets/processed/yolo-v3/v1|decim_segment_length|decimation" \
   --glob '!wandb/**' --glob '!outputs/detection/detseg_output*/**'
 ```
 
 ## Wave 1 - Single-Segment Dataset Canonicalization
 
-Purpose: make `data/yolo/canonical/yolo_dataset_v3` the default safe source for normal 16,384-sample
+Purpose: make `datasets/processed/yolo-v3/v1` the default safe source for normal 16,384-sample
 training and evaluation.
 
 Implementation status: completed on 2026-05-07. Runtime defaults and examples
-now point at `data/yolo/canonical/yolo_dataset_v3`; `generate_long_sequence_dataset.py` uses
-`./data/yolo/canonical/yolo_dataset_v3` as its default source; `YoloSignalDataset` warns
+now point at `datasets/processed/yolo-v3/v1`; `generate_long_sequence_dataset.py` uses
+`./datasets/processed/yolo-v3/v1` as its default source; `YoloSignalDataset` warns
 non-fatally for missing provenance/audit metadata or stale split counts.
 
 ### Problems Addressed
@@ -94,7 +94,7 @@ non-fatally for missing provenance/audit metadata or stale split counts.
 - `removed legacy single-segment dataset` lacks `generation_params` and `audit_results`.
 - `removed legacy single-segment dataset` YAML counts do not match actual files.
 - `removed legacy single-segment dataset` contains very wide labels.
-- `data/yolo/canonical/yolo_dataset_v3` is stronger but must be consistently selected.
+- `datasets/processed/yolo-v3/v1` is stronger but must be consistently selected.
 
 ### Steps
 
@@ -103,7 +103,7 @@ non-fatally for missing provenance/audit metadata or stale split counts.
      `detseg/train_segmentation.py`, orchestrators, smoke tests, and docs.
    - Identify defaults or examples that point to `removed legacy single-segment dataset`.
 
-2. Change default training and benchmark examples to `data/yolo/canonical/yolo_dataset_v3` where
+2. Change default training and benchmark examples to `datasets/processed/yolo-v3/v1` where
    appropriate.
    - Keep backward compatibility: CLI users should still be able to pass
      `--data-dir removed legacy single-segment dataset`.
@@ -121,7 +121,7 @@ non-fatally for missing provenance/audit metadata or stale split counts.
 
 ### Acceptance Criteria
 
-- New single-segment training examples use `data/yolo/canonical/yolo_dataset_v3`.
+- New single-segment training examples use `datasets/processed/yolo-v3/v1`.
 - The loader or preflight path surfaces missing provenance and count mismatch.
 - Existing commands with explicit `--data-dir removed legacy single-segment dataset` still run.
 
@@ -140,7 +140,7 @@ generated.
 Implementation status: completed on 2026-05-07. Added
 `python -m detseg.audit_dataset` as a non-destructive metadata/count audit,
 documented the `generated|measured|missing` provenance policy, and validated
-legacy `removed legacy single-segment dataset` vs canonical `data/yolo/canonical/yolo_dataset_v3`.
+legacy `removed legacy single-segment dataset` vs canonical `datasets/processed/yolo-v3/v1`.
 
 ### Problems Addressed
 
@@ -180,7 +180,7 @@ legacy `removed legacy single-segment dataset` vs canonical `data/yolo/canonical
 - Reports can cite actual counts without trusting stale YAML fields.
 
 Validation result: `removed legacy single-segment dataset --strict` exits non-zero due missing
-generation/audit metadata, stale counts, and wide labels; `data/yolo/canonical/yolo_dataset_v3
+generation/audit metadata, stale counts, and wide labels; `datasets/processed/yolo-v3/v1
 --strict` passes.
 
 ### Suggested Checks
@@ -188,7 +188,7 @@ generation/audit metadata, stale counts, and wide labels; `data/yolo/canonical/y
 ```bash
 ../P0/venv/bin/python -m detseg.audit_dataset --data-dir removed legacy single-segment dataset
 ../P0/venv/bin/python -m detseg.audit_dataset --data-dir removed legacy single-segment dataset --strict
-../P0/venv/bin/python -m detseg.audit_dataset --data-dir data/yolo/canonical/yolo_dataset_v3 --strict
+../P0/venv/bin/python -m detseg.audit_dataset --data-dir datasets/processed/yolo-v3/v1 --strict
 ```
 
 ## Wave 3 - Label Quality And Detector Gate Follow-Up
@@ -222,7 +222,7 @@ checks.
    - Recompute or read `audit_results`.
    - Track event count, tracking ratio p50, pass fraction >= 1.5, and duration
      quantiles.
-   - Compare new generation against `data/yolo/canonical/yolo_dataset_v3` baseline.
+   - Compare new generation against `datasets/processed/yolo-v3/v1` baseline.
 
 4. Add rejection-log summary to every generation report.
    - Count top rejection reasons by class.
@@ -236,15 +236,15 @@ checks.
 - Rejection behavior is visible enough to explain label availability changes.
 
 Validation result: `removed legacy single-segment dataset --strict` fails with wide-label, stale-count,
-and missing-provenance warnings; `data/yolo/canonical/yolo_dataset_v3 --strict` passes with zero
+and missing-provenance warnings; `datasets/processed/yolo-v3/v1 --strict` passes with zero
 wide/near-edge labels and valid tracking audit metrics.
 
 ### Suggested Checks
 
 ```bash
 ../P0/venv/bin/python -m detseg.audit_dataset --data-dir removed legacy single-segment dataset --strict
-../P0/venv/bin/python -m detseg.audit_dataset --data-dir data/yolo/canonical/yolo_dataset_v3 --strict
-../P0/venv/bin/python -m detseg.audit_dataset --data-dir data/yolo/canonical/yolo_dataset_v3 \
+../P0/venv/bin/python -m detseg.audit_dataset --data-dir datasets/processed/yolo-v3/v1 --strict
+../P0/venv/bin/python -m detseg.audit_dataset --data-dir datasets/processed/yolo-v3/v1 \
   --strict --json-out /tmp/p1_audit_v3.json
 ```
 
@@ -469,7 +469,7 @@ Validation result:
 
 - `removed legacy single-segment dataset --mode strict`: exits 1 due missing provenance, stale counts,
   and wide labels.
-- `data/yolo/canonical/yolo_dataset_v3 --mode strict`: exits 0 and passes.
+- `datasets/processed/yolo-v3/v1 --mode strict`: exits 0 and passes.
 - `data/yolo/legacy/yolo_dataset_long --mode strict --decim-factor 4`: exits 1 due high join
   jump and edge/body RMS.
 - `data/yolo/long_sequence/yolo_dataset_long_wave4 --mode strict --decim-factor 4`: exits 0 with
@@ -480,7 +480,7 @@ Validation result:
 
 ```bash
 ../P0/venv/bin/python -m detseg.preflight_data_gate --data-dir removed legacy single-segment dataset --mode strict
-../P0/venv/bin/python -m detseg.preflight_data_gate --data-dir data/yolo/canonical/yolo_dataset_v3 --mode strict
+../P0/venv/bin/python -m detseg.preflight_data_gate --data-dir datasets/processed/yolo-v3/v1 --mode strict
 ../P0/venv/bin/python -m detseg.preflight_data_gate --data-dir data/yolo/legacy/yolo_dataset_long \
   --mode strict --decim-factor 4 --native-length 65536
 ../P0/venv/bin/python -m detseg.preflight_data_gate --data-dir data/yolo/long_sequence/yolo_dataset_long_wave4 \
@@ -513,8 +513,8 @@ via `python -m detseg.run_decim_sweep`.
      dedicated audit output directory.
 
 3. Rerun narrow smoke training.
-   - Detection smoke on `data/yolo/canonical/yolo_dataset_v3`.
-   - Segmentation smoke on `data/yolo/canonical/yolo_dataset_v3`.
+   - Detection smoke on `datasets/processed/yolo-v3/v1`.
+   - Segmentation smoke on `datasets/processed/yolo-v3/v1`.
    - Long decimation smoke on regenerated long smoke dataset.
 
 4. Rerun full affected benchmark matrix.
@@ -581,14 +581,14 @@ python -m detseg.run_all_detection \
   --backbones fcn1d,resnet1d,inception1d,tcn1d \
   --seeds 42,123,7 \
   --epochs 50 \
-  --data-dir data/yolo/canonical/yolo_dataset_v3 \
+  --data-dir datasets/processed/yolo-v3/v1 \
   --wandb-offline
 
 python -m detseg.run_all_segmentation \
   --models phasenet,ecg_delnet,ed_tcn,ms_tcn \
   --seeds 42,123,7 \
   --epochs 50 \
-  --data-dir data/yolo/canonical/yolo_dataset_v3 \
+  --data-dir datasets/processed/yolo-v3/v1 \
   --wandb-offline
 
 python -m detseg.run_all_ood \
@@ -619,7 +619,7 @@ python -m detseg.aggregate_leaderboard \
 ## Priority Order
 
 1. Wave 0: label current artefact trust status.
-2. Wave 1: make `data/yolo/canonical/yolo_dataset_v3` canonical for single-segment work.
+2. Wave 1: make `datasets/processed/yolo-v3/v1` canonical for single-segment work.
 3. Wave 5: enforce chunked decimation metadata for any new long D>1 run.
 4. Wave 4: regenerate smoother long-sequence datasets.
 5. Wave 6: add repeatable audit CLI and training preflight.
@@ -630,7 +630,7 @@ they mostly improve metadata and label-quality reporting.
 
 ## Residual Risks
 
-- `data/yolo/canonical/yolo_dataset_v3` labels are detector-generated, not manual ground truth.
+- `datasets/processed/yolo-v3/v1` labels are detector-generated, not manual ground truth.
   Strong tracking ratios support them, but detector gate choices still define
   the annotation policy.
 - Smoother long-sequence joins may change the benchmark task distribution. Old

@@ -46,7 +46,7 @@ def parse_args() -> argparse.Namespace:
                    help="Training run JSON, e.g. detseg_output/runs/<run_tag>.json.")
     p.add_argument("--checkpoint", required=True, type=Path,
                    help="Detector checkpoint, e.g. detseg_output/<run_tag>_best.pth.")
-    p.add_argument("--data-dir", default=Path("yolo_dataset_v3"), type=Path,
+    p.add_argument("--data-dir", default=Path("datasets/processed/yolo-v3/v1"), type=Path,
                    help="YOLO dataset root containing train/val/test splits.")
     p.add_argument("--split", default="test", choices=("train", "val", "test"),
                    help="Dataset split to visualize.")

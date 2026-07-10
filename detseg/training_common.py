@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import pathlib
-import sys
 from typing import Any, Callable
 
 import torch
@@ -137,11 +136,8 @@ def make_scheduler(optimizer, cfg: SchedulerConfig):
 
 
 def load_p0_profilers() -> dict[str, Callable]:
-    """Import profiling helpers from the sibling P0 project."""
-    p0 = pathlib.Path(__file__).resolve().parents[2] / "P0"
-    if str(p0) not in sys.path:
-        sys.path.insert(0, str(p0))
-    from training_utils import (  # noqa: WPS433
+    """Import profiling helpers from the installed classification package."""
+    from p0.training_utils import (  # noqa: WPS433
         compute_model_macs,
         measure_inference_latency,
         measure_model_size,

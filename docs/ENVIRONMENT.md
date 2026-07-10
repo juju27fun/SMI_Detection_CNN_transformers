@@ -1,36 +1,14 @@
-# P1 Environment
+# Environment and validation
 
-Use an isolated Python environment from the P1 root.
-
-```bash
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -e '.[test]'
-```
-
-Optional extras:
+The parent workspace owns the only environment. From its root:
 
 ```bash
-python -m pip install -e '.[onnx]'
-python -m pip install -e '.[viz]'
-python -m pip install -e '.[revision]'
+.venv/bin/python -m pip install -e SMI_Detection_CNN_transformers
+.venv/bin/python -m pytest -q SMI_Detection_CNN_transformers/detseg/tests
+.venv/bin/python -m detseg.run_all_detection --aggregate-only \
+  --output-dir /tmp/p1-no-runs-detection
 ```
 
-Validation commands:
-
-```bash
-python -m pytest --collect-only
-python detseg/tests/test_event_detection.py
-python -m detseg.run_all_detection --aggregate-only --output-dir /tmp/p1_no_runs_detection
-python -m detseg.run_all_segmentation --aggregate-only --output-dir /tmp/p1_no_runs_segmentation
-python -m detseg.run_decim_sweep --aggregate-only --output-dir /tmp/p1_no_runs_decim
-```
-
-When `torch` is installed, run the smoke checks that exercise model code:
-
-```bash
-python -m detseg.tests.smoke_seg
-python -m detseg.tests.smoke_ood
-python -m detseg.tests.smoke_train --epochs 1 --batch-size 2 --num-workers 0 --data-dir data/yolo/canonical/yolo_dataset_v3
-```
+Optional dependencies are declared as `onnx`, `viz`, and `revision` extras in
+`pyproject.toml`. Install them into the root `.venv`; do not create a nested
+environment.

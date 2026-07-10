@@ -468,10 +468,10 @@ Validation artifacts:
 - `/tmp/codex_019e503a_p1_long_keep`
 - `/tmp/codex_019e503a_p1_long_drop_source`
 
-### P1 Replace Validation On `data/yolo/canonical/yolo_dataset_v3`
+### P1 Replace Validation On `datasets/processed/yolo-v3/v1`
 
 The controlled fixture was followed by a bounded validation directly from
-`P1/data/yolo/canonical/yolo_dataset_v3`, written to
+`P1/datasets/processed/yolo-v3/v1`, written to
 `/tmp/codex_019e503a_p1_long_replace_v3_bounded`. The run used
 `--saturation-management --saturation-policy replace`, `nseq=4`, `3` groups per
 split, and `max_perms=2`.
@@ -495,7 +495,7 @@ split, and `max_perms=2`.
     interior mismatches
 
 Interpretation: the `replace` recommendation now holds outside the controlled
-fixture. On the bounded `data/yolo/canonical/yolo_dataset_v3` validation, saturation replacement
+fixture. On the bounded `datasets/processed/yolo-v3/v1` validation, saturation replacement
 does not remove labels or source segments and remains compatible with the
 saturation-aware long-sequence audit.
 
@@ -601,7 +601,7 @@ Artifacts:
 ### P1 Expanded Prediction-vs-SNR Validation
 
 A larger bounded `replace` dataset was generated from
-`P1/data/yolo/canonical/yolo_dataset_v3` at
+`P1/datasets/processed/yolo-v3/v1` at
 `/tmp/codex_019e503a_p1_long_replace_v3_15g2p` with `15` groups per split and
 `max_perms=2`.
 
@@ -805,7 +805,7 @@ Use a new output directory to avoid overwriting existing datasets.
 
 ```bash
 python3 P1/scripts/datasets/generate_long_sequence_dataset.py \
-  --source-dataset P1/data/yolo/canonical/yolo_dataset_v3 \
+  --source-dataset P1/datasets/processed/yolo-v3/v1 \
   --output P1/data/yolo/long_sequence/yolo_dataset_long_saturation_managed \
   --noise-dir P0/data/Noise \
   --saturation-management \

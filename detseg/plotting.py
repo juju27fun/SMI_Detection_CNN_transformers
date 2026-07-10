@@ -2,8 +2,8 @@
 
 Ports four figure generators originally authored for P0's particle-zoo
 benchmark (`P0/benchmark_zoo.py`, `P0/scripts/plot_acc_length.py`) and
-retools them against P1's artefact schema (`outputs/*/detseg_output*/summary.csv`
-+ `outputs/*/detseg_output*/runs/*.json`). Kept self-contained so P1 does not
+retools them against P1's artefact schema (`artifacts/SMI_Detection_CNN_transformers/*/detseg_output*/summary.csv`
++ `artifacts/SMI_Detection_CNN_transformers/*/detseg_output*/runs/*.json`). Kept self-contained so P1 does not
 depend on P0 at import time.
 
 Figures produced
@@ -47,10 +47,10 @@ Usage
 -----
     python -m detseg.plotting
     python -m detseg.plotting \\
-        --detection-dir outputs/detection/detseg_output \\
-        --segmentation-dir outputs/segmentation/detseg_output_seg \\
-        --dataset-yaml data/yolo/canonical/yolo_dataset_v3/dataset.yaml \\
-        --out-dir outputs/combined/detseg_output_combined/figures
+        --detection-dir artifacts/SMI_Detection_CNN_transformers/detection/detseg_output \\
+        --segmentation-dir artifacts/SMI_Detection_CNN_transformers/segmentation/detseg_output_seg \\
+        --dataset-yaml datasets/processed/yolo-v3/v1/dataset.yaml \\
+        --out-dir artifacts/SMI_Detection_CNN_transformers/combined/detseg_output_combined/figures
 """
 
 from __future__ import annotations
@@ -1980,20 +1980,20 @@ def generate_pareto_map_vs_latency_embedded(
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
-        "--detection-dir", type=str, default="outputs/detection/detseg_output",
+        "--detection-dir", type=str, default="artifacts/SMI_Detection_CNN_transformers/detection/detseg_output",
         help="Directory holding detection runs/ and summary.csv",
     )
     p.add_argument(
-        "--segmentation-dir", type=str, default="outputs/segmentation/detseg_output_seg",
+        "--segmentation-dir", type=str, default="artifacts/SMI_Detection_CNN_transformers/segmentation/detseg_output_seg",
         help="Directory holding segmentation runs/ and summary.csv",
     )
     p.add_argument(
-        "--out-dir", type=str, default="outputs/combined/detseg_output_combined/figures",
+        "--out-dir", type=str, default="artifacts/SMI_Detection_CNN_transformers/combined/detseg_output_combined/figures",
         help="Destination directory for the 4 vector PDFs",
     )
     p.add_argument(
         "--dataset-yaml", type=str,
-        default="data/yolo/canonical/yolo_dataset_v3/dataset.yaml",
+        default="datasets/processed/yolo-v3/v1/dataset.yaml",
         help="dataset.yaml used to derive the real-time window duration",
     )
     p.add_argument(

@@ -6,7 +6,7 @@ with laser-noise padding at every join to break event continuity.
 
 Inputs:
   --source-dataset   Existing labelled YOLO dataset
-                     (default: data/yolo/canonical/yolo_dataset_v3)
+                     (default: datasets/processed/yolo-v3/v1)
                      Each split's particle signals + labels are reused verbatim;
                      this preserves the v2-detector annotations and guarantees
                      no source segment leaks across the long-sequence splits.
@@ -26,19 +26,14 @@ import csv
 import itertools
 import math
 import os
-import sys
 from collections import Counter
 
 import numpy as np
 from scipy.signal import butter, sosfiltfilt
 import yaml
 
-PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-PARTICLES2SNR_DIR = os.path.join(PROJECT_ROOT, "particles2SNR_pipeline")
-if PARTICLES2SNR_DIR not in sys.path:
-    sys.path.insert(0, PARTICLES2SNR_DIR)
 try:
-    from saturation_cleaning import (
+    from particles2snr.saturation_cleaning import (
         clean_signal_non_destructive,
         detect_unsafe_intervals,
         drop_overlapping_events,
@@ -153,7 +148,7 @@ def apply_saturation_management(source_pool, source_names, noise_pool, args, rng
         }
     if detect_unsafe_intervals is None:
         raise RuntimeError(
-            "Saturation management requested but particles2SNR_pipeline/saturation_cleaning.py "
+                "Saturation management requested but particles2snr.saturation_cleaning "
             "could not be imported"
         )
 
@@ -535,14 +530,13 @@ def main():
         description="Generate long-sequence YOLO dataset by concatenating "
                     "labelled segments under all in-group permutations.")
     parser.add_argument("--source-dataset", type=str,
-                        default="data/yolo/canonical/yolo_dataset_v3",
+                        default="datasets/processed/yolo-v3/v1",
                         help="Existing labelled YOLO dataset (default: "
-                             "data/yolo/canonical/yolo_dataset_v3)")
+                             "datasets/processed/yolo-v3/v1)")
     parser.add_argument("--noise-dir", type=str,
-                        default="/home/intern/Documents/Internship_jlb_2026/"
-                                "P0/data/Noise",
-                        help="Laser-noise directory (default: P0/data/Noise)")
-    parser.add_argument("--output", type=str, default="data/yolo/legacy/yolo_dataset_long",
+                        default="datasets/processed/noise/v1",
+                        help="Registered laser-noise dataset")
+    parser.add_argument("--output", type=str, default="datasets/interim/SMI_Detection_CNN_transformers/yolo-long-candidate",
                         help="Output directory")
     parser.add_argument("--nseq", type=int, default=4,
                         help="Number of segments per long sequence (default 4)")

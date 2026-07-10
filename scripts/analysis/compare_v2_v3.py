@@ -20,17 +20,12 @@ Usage:
 import argparse
 import os
 import sys
-import pathlib
 from collections import Counter
 
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-
-P1_ROOT = pathlib.Path(__file__).resolve().parents[2]
-if str(P1_ROOT) not in sys.path:
-    sys.path.insert(0, str(P1_ROOT))
 
 from detseg.data.event_detection import detect_events_v2, detect_events_v3
 

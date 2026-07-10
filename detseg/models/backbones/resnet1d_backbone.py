@@ -16,21 +16,13 @@ pyramid, unlike the flat-stride FCN/TCN/Inception backbones.
 
 from __future__ import annotations
 
-import pathlib
-import sys
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from detseg.models.backbones.base import Backbone1D
 
-# Make P0 importable.
-_P0 = pathlib.Path(__file__).resolve().parents[4] / "P0"
-if str(_P0) not in sys.path:
-    sys.path.insert(0, str(_P0))
-
-from models.resnet1d import ResNet1D  # noqa: E402
+from p0.models.resnet1d import ResNet1D
 
 
 class ResNet1DBackbone(Backbone1D):

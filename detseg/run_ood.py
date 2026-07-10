@@ -22,9 +22,9 @@ naming so that a future Phase 5 inline integration can simply call
 Usage
 -----
     python -m detseg.run_ood \
-        --checkpoint outputs/detection/detseg_output/fcn1d-detection-seed42-run42_best.pth \
+        --checkpoint artifacts/SMI_Detection_CNN_transformers/detection/detseg_output/fcn1d-detection-seed42-run42_best.pth \
         --task detection \
-        --data-dir data/yolo/canonical/yolo_dataset_v3 \
+        --data-dir datasets/processed/yolo-v3/v1 \
         --split test
 """
 
@@ -189,7 +189,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Segmentation model name (overrides filename parse).")
     p.add_argument("--seed", type=int, default=None,
                    help="Seed value to record in the JSON (overrides filename parse).")
-    p.add_argument("--data-dir", type=str, default="data/yolo/canonical/yolo_dataset_v3")
+    p.add_argument("--data-dir", type=str, default="datasets/processed/yolo-v3/v1")
     p.add_argument("--split", type=str, default="test", choices=["test", "val"])
     p.add_argument("--noise-prefix", type=str, default="noise_test_",
                    help="Filename prefix that marks OOD samples (default: 'noise_test_').")

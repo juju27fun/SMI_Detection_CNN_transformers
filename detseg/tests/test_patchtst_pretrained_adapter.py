@@ -63,7 +63,7 @@ def test_patchtst_pretrained_detection_adapter_linear_probe(monkeypatch):
 
 def test_patchtst_pretrained_p0_registry_full_finetune(monkeypatch):
     import detseg.models.backbones.patchtst_pretrained as adapter
-    from models import create_model, list_models
+    from p0.models import create_model, list_models
 
     monkeypatch.setattr(adapter, "load_patchtst_1ch_model", _fake_loader)
 
@@ -75,4 +75,3 @@ def test_patchtst_pretrained_p0_registry_full_finetune(monkeypatch):
 
     logits = model(torch.randn(2, 1, 32))
     assert logits.shape == (2, 3)
-

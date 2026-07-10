@@ -12,17 +12,12 @@ import argparse
 import csv
 import json
 import re
-import sys
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
 import yaml
-
-P1_ROOT = Path(__file__).resolve().parents[1]
-if str(P1_ROOT) not in sys.path:
-    sys.path.insert(0, str(P1_ROOT))
 
 from detseg.data import AdaptiveBandpassDecimate, YoloSignalDataset  # noqa: E402
 from detseg.metrics.decode import decode_predictions  # noqa: E402

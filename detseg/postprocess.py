@@ -22,9 +22,9 @@ enrichment keys but does not touch the training-side metrics.
 
 Usage::
 
-    python -m detseg.postprocess --runs-dir outputs/detection/detseg_output/runs \\
-        --output-dir outputs/detection/detseg_output \\
-        --data-dir data/yolo/canonical/yolo_dataset_v3
+    python -m detseg.postprocess --runs-dir artifacts/SMI_Detection_CNN_transformers/detection/detseg_output/runs \\
+        --output-dir artifacts/SMI_Detection_CNN_transformers/detection/detseg_output \\
+        --data-dir datasets/processed/yolo-v3/v1
 """
 
 from __future__ import annotations
@@ -462,7 +462,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Directory of training-side JSON files to enrich.")
     p.add_argument("--output-dir", type=str, required=True,
                    help="Directory holding {run_tag}_best.pth checkpoints.")
-    p.add_argument("--data-dir", type=str, default="data/yolo/canonical/yolo_dataset_v3",
+    p.add_argument("--data-dir", type=str, default="datasets/processed/yolo-v3/v1",
                    help="YOLO dataset root (only needed with --with-deltaap).")
     p.add_argument("--with-deltaap", action="store_true",
                    help="Also compute FP32 vs INT8 mAP@0.5 drop. Slow.")

@@ -14,8 +14,8 @@ unless ``--force``. The ``embed/latency_median_ms_*`` keys produced by
 Usage::
 
     python -m detseg.backfill_cpu_latency \
-        --runs-dir outputs/legacy/detseg_output_phase3/runs \
-        --output-dir outputs/legacy/detseg_output_phase3
+        --runs-dir artifacts/SMI_Detection_CNN_transformers/legacy/detseg_output_phase3/runs \
+        --output-dir artifacts/SMI_Detection_CNN_transformers/legacy/detseg_output_phase3
 """
 
 from __future__ import annotations

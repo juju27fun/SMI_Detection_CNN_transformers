@@ -1,6 +1,6 @@
 """YOLO 1D detection training entry point.
 
-Trains a backbone + YoloHead1D detector on `data/yolo/canonical/yolo_dataset_v3/` with W&B logging,
+Trains a backbone + YoloHead1D detector on `datasets/processed/yolo-v3/v1/` with W&B logging,
 cosine LR schedule, best-val checkpoint, and a post-test pass that reports
 mAP@{0.3, 0.5, 0.7} plus efficiency metrics (params, MACs, latency, RAM,
 state_dict size).
@@ -288,7 +288,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--param-budget-tolerance", type=float, default=0.2,
                    help="Acceptable relative deviation around --param-budget (default 0.2 = ±20%%).")
     # Data
-    p.add_argument("--data-dir", type=str, default="data/yolo/canonical/yolo_dataset_v3")
+    p.add_argument("--data-dir", type=str, default="datasets/processed/yolo-v3/v1")
     p.add_argument("--num-workers", type=int, default=2)
     p.add_argument("--data-audit", choices=["off", "warn", "strict"], default="warn",
                    help="Run the non-destructive pre-training data gate. "
@@ -390,7 +390,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # Bookkeeping
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--run-id", type=str, default="run1")
-    p.add_argument("--output-dir", type=str, default="outputs/detection/detseg_output")
+    p.add_argument("--output-dir", type=str, default="artifacts/SMI_Detection_CNN_transformers/detection/detseg_output")
     p.add_argument("--wandb-offline", action="store_true")
     p.add_argument("--no-wandb", action="store_true",
                    help="Disable W&B entirely (dry-run).")

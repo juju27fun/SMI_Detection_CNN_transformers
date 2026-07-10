@@ -7,7 +7,6 @@ separate ``patchtst_pretrained`` name.
 
 from __future__ import annotations
 
-import sys
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
@@ -20,11 +19,7 @@ from detseg.models.backbones.base import Backbone1D
 from detseg.models.backbones.patchtst1d import _StrideReducer1D
 
 
-_P3_ROOT = Path(__file__).resolve().parents[4] / "P3_SSL"
-if str(_P3_ROOT) not in sys.path:
-    sys.path.insert(0, str(_P3_ROOT))
-
-from p3_ssl.pretrained_backbones import (  # noqa: E402
+from p3_ssl.pretrained_backbones import (
     DEFAULT_HF_CACHE,
     PATCHTST_DEFAULT_ID,
     load_patchtst_1ch_model,

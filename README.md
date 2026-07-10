@@ -1,30 +1,30 @@
-# P1 - Detection and Segmentation
+# SMI Detection CNN Transformers
 
-P1 contains the supervised 1D event detection and segmentation work.
+Supervised 1D event detection and segmentation. The importable implementation
+lives in `detseg/`; supporting CLIs are grouped under `scripts/`.
 
-The current organization separates source code, datasets, outputs, and legacy
-artifacts so that paper-facing results can be found without scanning historical
-experiment folders.
+## Workspace contract
 
-## Main folders
+- Environment: `../.venv`
+- Registered training data: `../datasets/processed/`
+- Run artifacts: `../artifacts/SMI_Detection_CNN_transformers/`
+- Shared caches: `../.cache/`
 
-- `detseg/`: Python package for detection, segmentation, metrics, losses, and model families.
-- `scripts/`: entry-point scripts grouped by purpose.
-- `docs/`: project documentation, dataset policy, method notes, and experiment registries.
-- `data/yolo/`: YOLO-style datasets grouped by trust status and task shape.
-- `outputs/`: experiment outputs grouped by task.
-- `outputs/legacy/` and `data/yolo/legacy/`: historical artifacts kept for traceability.
+The active four-class source is
+`particles2snr-f-dual-clean-c1-yolo-4class@v1`; resolve it with the workspace
+CLI instead of relying on project-local aliases.
 
-## Canonical references
+## Development
 
-Use `docs/CANONICAL_ARTIFACTS.md` before reporting any number in a paper table.
-Use `docs/LEGACY_ARTIFACTS.md` before reusing historical datasets or runs.
+From the workspace root:
 
-Selected compatibility symlinks are kept at former root paths for old commands
-and notebooks, but dataset aliases are not kept at the repository root. See
-`docs/COMPATIBILITY_ALIASES.md` for the alias registry. New code, docs, and
-reports should prefer canonical paths under `data/`, `outputs/`, `docs/`, and
-`scripts/`; repo code should import reusable helpers from `detseg`, not from
-root-level script aliases.
+```bash
+.venv/bin/python -m pip install -e SMI_Detection_CNN_transformers
+.venv/bin/python -m pytest -q SMI_Detection_CNN_transformers/detseg/tests
+.venv/bin/python -m detseg.train_detection --help
+.venv/bin/python -m detseg.train_segmentation --help
+```
 
-For local setup and validation commands, see `docs/ENVIRONMENT.md`.
+Direct all `--output-dir` values to
+`artifacts/SMI_Detection_CNN_transformers/<task>/<run-id>/`. Historical output
+and dataset notes remain in `docs/archive/`; they are not current paths.
