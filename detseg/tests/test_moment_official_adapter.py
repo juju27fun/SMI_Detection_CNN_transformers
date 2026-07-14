@@ -85,6 +85,9 @@ def test_moment_official_detection_adapter_linear_probe(monkeypatch):
     )
     assert model.backbone.strides == (4, 8, 16)
     assert not any(p.requires_grad for p in model.backbone.encoder.parameters())
+    model.train()
+    assert model.backbone.training
+    assert not model.backbone.encoder.training
 
     out = model(torch.randn(2, 1, 32))
     assert out.shape[0] == 2
@@ -105,6 +108,8 @@ def test_moment_official_detection_adapter_full_fcos(monkeypatch):
         finetune_mode="full",
     )
     assert any(p.requires_grad for p in model.backbone.encoder.parameters())
+    model.train()
+    assert model.backbone.encoder.training
 
     out = model(torch.randn(2, 1, 32))
     assert set(out) == {"cls_logits", "bbox_preds", "centernesses"}

@@ -29,6 +29,10 @@ import torch.nn as nn
 _TRANSFORMER_MARKERS = (
     "transformer", "attention", "MultiheadAttention", "SelfAttn",
     "query_embed", "encoder_layer", "decoder_layer", "detr",
+    # Pretrained adapters expose the full foundation model under this path.
+    # Feed-forward and normalization layers must use the same conservative LR
+    # as attention, not the detection-head/CNN LR.
+    "backbone.encoder.",
 )
 
 

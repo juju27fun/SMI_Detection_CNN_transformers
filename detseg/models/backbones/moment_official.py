@@ -136,6 +136,13 @@ class MomentOfficialBackbone1D(Backbone1D):
         if finetune_mode == "linear_probe":
             for param in self.encoder.parameters():
                 param.requires_grad = False
+            self.encoder.eval()
+
+    def train(self, mode: bool = True) -> "MomentOfficialBackbone1D":
+        super().train(mode)
+        if self.finetune_mode == "linear_probe":
+            self.encoder.eval()
+        return self
 
     def forward_features(self, x: torch.Tensor) -> list[torch.Tensor]:
         if self.finetune_mode == "linear_probe":

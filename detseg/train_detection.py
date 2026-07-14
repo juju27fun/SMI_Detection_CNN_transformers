@@ -28,7 +28,9 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 import pathlib
+import socket
 import time
 import warnings
 from datetime import datetime
@@ -353,6 +355,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--scheduler", choices=["none", "cosine", "plateau"], default="cosine")
     p.add_argument("--patience", type=int, default=0,
                    help="Early stopping patience (0 = disabled).")
+    p.add_argument("--log-every-batches", type=int, default=0,
+                   help="Emit training progress every N batches (0 disables).")
     # Loss — YOLO head
     p.add_argument("--pos-weight", type=float, default=None,
                    help="BCE positive weight for objectness (yolo head). None = auto from batch.")
@@ -468,6 +472,25 @@ def main():
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"device={device}")
+    hardware = {
+        "device": str(device),
+        "cuda_device_name": (
+            torch.cuda.get_device_name(device) if device.type == "cuda" else None
+        ),
+        "cuda_total_memory_mb": (
+            round(torch.cuda.get_device_properties(device).total_memory / (1024**2), 3)
+            if device.type == "cuda"
+            else None
+        ),
+        "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
+        "hostname": socket.gethostname(),
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+        "slurm_job_name": os.environ.get("SLURM_JOB_NAME"),
+        "slurm_cluster_name": os.environ.get("SLURM_CLUSTER_NAME"),
+        "slurm_job_gpus": os.environ.get("SLURM_JOB_GPUS"),
+        "slurm_gpus_on_node": os.environ.get("SLURM_GPUS_ON_NODE"),
+        "slurm_cpus_per_task": os.environ.get("SLURM_CPUS_PER_TASK"),
+    }
 
     output_dir = pathlib.Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -734,6 +757,7 @@ def main():
         "native_length": args.native_length,
         "num_classes": num_classes,
         "class_names": class_names,
+        "hardware": hardware,
         "class_weights_mode": args.class_weights,
         "class_weights": class_weights_json,
         "scheduler": args.scheduler,
@@ -823,7 +847,7 @@ def main():
         run_loss = 0.0
         run_parts: dict[str, float] = {}
         n_batches = 0
-        for signals, targets in train_loader:
+        for batch_idx, (signals, targets) in enumerate(train_loader, start=1):
             signals = signals.to(device)
             optimizer.zero_grad()
             if amp_enabled:
@@ -855,6 +879,13 @@ def main():
                     continue
                 run_parts[k] = run_parts.get(k, 0.0) + float(v)
             n_batches += 1
+            if args.log_every_batches > 0 and batch_idx % args.log_every_batches == 0:
+                elapsed_min = (time.time() - epoch_start) / 60.0
+                print(
+                    f"  epoch {epoch + 1}/{args.epochs} batch "
+                    f"{batch_idx}/{len(train_loader)} elapsed={elapsed_min:.1f}m",
+                    flush=True,
+                )
 
         train_loss = run_loss / max(n_batches, 1)
         train_parts_avg = {k: v / max(n_batches, 1) for k, v in run_parts.items()}
@@ -1073,6 +1104,7 @@ def main():
         "native_length": int(args.native_length),
         "num_classes": int(num_classes),
         "class_names": class_names,
+        "hardware": hardware,
         "class_weights_mode": args.class_weights,
         "class_weights": class_weights_json,
         "best_val_accuracy": round(best_val_acc, 4),
