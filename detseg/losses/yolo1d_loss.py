@@ -168,6 +168,7 @@ class Yolo1DLoss(nn.Module):
         targets: List[torch.Tensor],    # list of (K_i, 3)
         input_length: int,
         stride: int,
+        objectness_valid_mask: torch.Tensor | None = None,
     ):
         B, C, Lp = logits.shape
         expected_C = 1 + self.num_classes + 2
@@ -183,13 +184,40 @@ class Yolo1DLoss(nn.Module):
         logw = logits[:, 2 + self.num_classes, :]           # (B, L')
 
         # ── Objectness ────────────────────────────────────────────────
+        if objectness_valid_mask is None:
+            valid_obj = torch.ones_like(encoded.pos_mask)
+        else:
+            valid_obj = torch.as_tensor(
+                objectness_valid_mask, dtype=torch.bool, device=logits.device
+            )
+            if valid_obj.ndim == 1:
+                if valid_obj.numel() != Lp:
+                    raise ValueError(
+                        f"objectness_valid_mask has {valid_obj.numel()} cells, expected {Lp}"
+                    )
+                valid_obj = valid_obj.unsqueeze(0).expand(B, -1)
+            if valid_obj.shape != encoded.pos_mask.shape:
+                raise ValueError(
+                    "objectness_valid_mask must have shape "
+                    f"({Lp},) or ({B}, {Lp}), got {tuple(valid_obj.shape)}"
+                )
+        masked_positive = encoded.pos_mask & ~valid_obj
+        if masked_positive.any():
+            raise ValueError(
+                f"objectness_valid_mask hides {int(masked_positive.sum().item())} positive cells"
+            )
+        if not valid_obj.any():
+            raise ValueError("objectness_valid_mask excludes every prediction cell")
         if self.pos_weight is None:
-            n_pos = max(int(encoded.pos_mask.sum().item()), 1)
-            n_neg = int(encoded.pos_mask.numel() - n_pos)
+            n_pos = max(int((encoded.pos_mask & valid_obj).sum().item()), 1)
+            n_neg = int((~encoded.pos_mask & valid_obj).sum().item())
             pw = torch.tensor(n_neg / n_pos, device=logits.device, dtype=logits.dtype)
         else:
             pw = torch.tensor(self.pos_weight, device=logits.device, dtype=logits.dtype)
-        obj_loss = F.binary_cross_entropy_with_logits(obj_logit, encoded.obj, pos_weight=pw)
+        obj_loss_all = F.binary_cross_entropy_with_logits(
+            obj_logit, encoded.obj, pos_weight=pw, reduction="none"
+        )
+        obj_loss = obj_loss_all[valid_obj].mean()
 
         # ── Classification (positive cells only) ──────────────────────
         pos = encoded.pos_mask
@@ -228,5 +256,6 @@ class Yolo1DLoss(nn.Module):
             "loss/cls": float(cls_loss.detach().item()),
             "loss/box": float(box_loss.detach().item()),
             "n_pos_cells": int(encoded.pos_mask.sum().item()),
+            "n_ignored_obj_cells": int((~valid_obj).sum().item()),
         }
         return total, parts

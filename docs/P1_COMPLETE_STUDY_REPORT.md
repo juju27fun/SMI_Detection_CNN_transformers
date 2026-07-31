@@ -29,6 +29,9 @@ The complete editorial hierarchy is in the
 [`manuscript study map`](../../docs/manuscript/README.md).
 The machine-readable source for this report is
 [`p1_p2_moment_manuscript_assets_corrected_20260713`](../../artifacts/SMI_Detection_CNN_transformers/research/p1_p2_moment_manuscript_assets_corrected_20260713/run.json).
+A later controlled follow-up specifically reconciles the historical Wave 8
+results with the calibration warning; see the
+[`Particle2SNR Wave8-like final report`](../../artifacts/SMI_Detection_CNN_transformers/research/particles2snr_wave8like_20260716/final_report/PARTICLES2SNR_WAVE8LIKE_FINAL_REPORT.md).
 
 ---
 
@@ -175,6 +178,33 @@ zoo. Frozen MOMENT completed three seeds but failed per-seed calibration
 readiness. Full MOMENT fine-tuning became eligible and is analyzed in the wider
 report. These are transfer experiments inside the P1 detector framework, not
 evidence that the original P1 backbone search favored transformers.
+
+### 5.4 Controlled Wave 8-like follow-up
+
+The strong archived Wave 8 detector and the weak or calibration-infeasible
+final P1 rows answer different questions. A prospective follow-up rebuilt the
+Wave 8 long-sequence exposure on audited dual-clean labels with the matched
+historical TCN1D-YOLO decimation-8 configuration and seeds 7, 42, and 123.
+
+On the positive-only, event-rich capability view, known-class mAP@0.5 reached
+`0.4457 +/- 0.0397` at the common 0.30 score floor, versus `0.4237` for the
+archived one-seed Wave 8 run. The historical capability is therefore
+reproducible in the narrow sense tested; it should not be dismissed as a
+fictitious good result.
+
+The deployment view adds empty-label background composites and a prospective
+validation FPR gate. Baseline validation FPR at threshold 0.90 was
+`0.6042/0.4333/0.3625` for seeds 7/42/123. The sole allowed 50% train-background
+iteration reduced these to `0.3125/0.0833/0.1167`, but only seed 42 passed the
+point gate, no seed passed the group-level Wilson-upper criterion, and that
+seed retained only the 10 µm class at the selected operating point. The
+all-seed gate failed, so the deployment test remained unopened.
+
+This follow-up sharpens rather than contradicts the P1 conclusion:
+**event-rich ranking capability is recoverable, whereas stable
+background-calibrated deployment is not established**. The experiment also
+shows why old mAP/TIDE maps cannot be used as evidence of empty-background FPR
+control.
 
 ## 6. Final Evaluation Protocol
 
@@ -344,6 +374,11 @@ claims an eligible P1 baseline or a causal CNN-versus-transformer result.
   [`DATASET_STATUS.md`](datasets/DATASET_STATUS.md)
 - Decimation policy:
   [`DECIMATION_RERUN_POLICY.md`](experiments/DECIMATION_RERUN_POLICY.md)
+- Controlled Wave 8-like follow-up:
+  [`PARTICLES2SNR_WAVE8LIKE_FINAL_REPORT.md`](../../artifacts/SMI_Detection_CNN_transformers/research/particles2snr_wave8like_20260716/final_report/PARTICLES2SNR_WAVE8LIKE_FINAL_REPORT.md)
+- Follow-up protocol and execution log:
+  [`particles2snr-wave8like-comparison-protocol.md`](../../docs/experiments/2026-07-16/particles2snr-wave8like-comparison-protocol.md),
+  [`particles2snr-wave8like-execution-log.md`](../../docs/experiments/2026-07-16/particles2snr-wave8like-execution-log.md)
 
 ## References
 

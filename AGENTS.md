@@ -1,14 +1,14 @@
-# SMI Detection CNN Transformers agent context
+# P1 detection and segmentation contract
 
-- Treat this as an independent nested Git repository and obey the parent
-  workspace `AGENTS.md`.
-- Reusable detection and segmentation code belongs in `detseg/`; do not import
-  implementation from script files or inject repository paths into `sys.path`.
-- `p0` is an installed workspace dependency for shared backbones and profilers.
-- Resolve datasets through the workspace registry; never restore `data/`,
-  `outputs/`, compatibility symlinks, or a project-local environment.
-- Write runs under `artifacts/SMI_Detection_CNN_transformers/<run-id>/` and keep
-  W&B/Hugging Face caches under the workspace `.cache/`.
-- Run `.venv/bin/python -m pytest -q SMI_Detection_CNN_transformers/detseg/tests`
-  from the workspace root, plus the narrow test for changed source.
-- Follow the workspace pfcalcul runbook before any remote execution.
+- If `../workspace-repos.lock` exists, read `../AGENTS.md` first; Git roots do
+  not inherit parent instructions.
+- Put reusable code in `detseg/`. Import installed `p0`; never import scripts,
+  inject paths, restore compatibility symlinks, or create a local environment.
+- Consume registered datasets; new dataset generation and provenance belong to
+  `particles2SNR-pipeline`. From the workspace root, write manifested runs under
+  `artifacts/SMI_Detection_CNN_transformers/<task>/<run-id>/` and caches in
+  `.cache/`.
+- For specialized work, read the matching `.agents/skills/*/SKILL.md`.
+- Verify from the workspace root with
+  `.venv/bin/python -m pytest -q SMI_Detection_CNN_transformers/detseg/tests`
+  plus narrow tests. Read the root pfcalcul runbook before remote execution.

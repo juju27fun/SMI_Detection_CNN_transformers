@@ -14,7 +14,7 @@ dist/
 # Shared workspace roots replace project-local payload trees.
 data/
 outputs/
-wandb/
+/wandb/
 visualizations/
 audit_reports/
 

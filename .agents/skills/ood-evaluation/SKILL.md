@@ -46,7 +46,7 @@ Use the `noise_ood/` namespace:
 ## Outputs
 
 - Single OOD runs write `<ckpt_stem>_ood.json` beside the checkpoint.
-- Aggregation joins OOD JSONs into `detseg_output_combined` outputs when available.
+- Aggregate OOD JSONs inside the manifested P1 combined artifact run.
 - Checkpoint parsing accepts both legacy `{model}-detection-seed..._best.pth` and head-aware `{model}-{yolo|fcos|detr}-seed..._best.pth` names.
 - `run_ood` can recover `head`, `param_budget`, class count, and other rebuild metadata from the sibling run JSON under `<ckpt_dir>/runs/` or `--runs-dir`.
 - `run_all_ood` supports `--head-filter`, `--force`, `--dry-run`, `--device auto|cpu|cuda`, and custom `--runs-dir`.

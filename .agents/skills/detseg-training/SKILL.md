@@ -51,7 +51,7 @@ Use this skill when editing `detseg/train_detection.py`, `detseg/train_segmentat
 
 ## Efficiency Profiling
 
-- P1 imports profiling helpers from `../P0/training_utils.py`.
+- Import profiling helpers from the installed `p0.training_utils` package.
 - Preserve helpers for MACs, inference latency, peak RAM, and model size.
 - Canonical latency is CPU, single-thread, batch size 1, with warmup and repeated runs.
 - Log median and p95 latency when available.

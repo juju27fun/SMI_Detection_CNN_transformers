@@ -19,6 +19,7 @@ from torch.utils.data import Dataset
 
 
 _DATASET_METADATA_WARNED: set[Path] = set()
+_Z8_WAVE8LIKE_FORMAT = "yolo-1d-long-sequence-z8-wave8like-development"
 
 
 def _load_label_file(path: str) -> np.ndarray:
@@ -117,6 +118,8 @@ def _warn_if_metadata_legacy_or_stale(split_root: Path, n_signal_files: int) -> 
         return
 
     if not isinstance(meta, dict):
+        return
+    if meta.get("format") == _Z8_WAVE8LIKE_FORMAT:
         return
 
     issues: list[str] = []

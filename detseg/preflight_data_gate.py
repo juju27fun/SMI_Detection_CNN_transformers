@@ -16,6 +16,8 @@ import yaml
 
 from detseg.audit_dataset import audit_dataset
 from detseg.audit_long_sequence import audit_long_sequence
+from detseg.audit_z8_wave8like import FORMAT as Z8_WAVE8LIKE_FORMAT
+from detseg.audit_z8_wave8like import audit_z8_wave8like_reference
 
 
 def _issue(severity: str, code: str, message: str) -> dict[str, str]:
@@ -125,11 +127,21 @@ def run_pretraining_gate(
 
     strict = mode == "strict"
     is_long = (root / "manifest.csv").is_file()
+    metadata = _load_yaml(root)
+    is_z8_wave8like = metadata.get("format") == Z8_WAVE8LIKE_FORMAT
     issues: list[dict[str, str]] = []
     reports: dict[str, Any] = {}
     strict_audit_failed = False
 
-    if is_long:
+    if is_z8_wave8like:
+        wave8like_report = audit_z8_wave8like_reference(
+            root,
+            max_samples_per_split=max_long_samples_per_split,
+        )
+        reports["z8_wave8like"] = wave8like_report
+        issues.extend(_summarize_issues(wave8like_report, "z8_wave8like"))
+        strict_audit_failed = wave8like_report["status"] == "fail"
+    elif is_long:
         long_report = audit_long_sequence(
             root,
             strict=strict,
@@ -192,7 +204,13 @@ def run_pretraining_gate(
     return {
         "dataset": str(root),
         "mode": mode,
-        "dataset_kind": "long_sequence" if is_long else "single_segment",
+        "dataset_kind": (
+            "z8_wave8like_reference"
+            if is_z8_wave8like
+            else "long_sequence"
+            if is_long
+            else "single_segment"
+        ),
         "status": status,
         "preprocessing": {
             "decim_factor": int(decim_factor),

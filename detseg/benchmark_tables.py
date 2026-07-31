@@ -370,14 +370,22 @@ def aggregate_decim_results(output_dir: str) -> None:
     agg_df.to_csv(agg_csv, index=False)
     print(f"\nAggregated summary written to {agg_csv}")
 
-    ranked = agg_df.sort_values("test_mAP@0.5_mean", ascending=False)
+    has_test_metrics = "test_mAP@0.5_mean" in agg_df.columns
+    rank_metric = "test_mAP@0.5_mean" if has_test_metrics else "best_val_accuracy_mean"
+    ranked = agg_df.sort_values(rank_metric, ascending=False)
     leaderboard_path = out / "leaderboard.md"
     with leaderboard_path.open("w") as f:
         f.write("# Decim-Sweep Detection Leaderboard\n\n")
         f.write(f"Generated: {datetime.now().isoformat(timespec='seconds')}\n\n")
         f.write(f"Runs: {len(df)} | Backbones: {df['backbone'].nunique()} | ")
         f.write(f"Decim factors: {sorted(df['decim_factor'].unique().tolist())}\n\n")
-        f.write("Sorted by test mAP@0.5 (mean across seeds).\n\n")
+        if has_test_metrics:
+            f.write("Sorted by test mAP@0.5 (mean across seeds).\n\n")
+        else:
+            f.write(
+                "Validation-only runs: held-out test evaluation was deferred. "
+                "Sorted by best validation mAP@0.5 (mean across seeds).\n\n"
+            )
         f.write(
             "| Rank | Backbone | D | Input L | mAP@0.5 | mAP@0.3 | "
             "mAP@0.7 | Latency (ms) | Size (MB) |\n"
@@ -395,7 +403,7 @@ def aggregate_decim_results(output_dir: str) -> None:
             )
             f.write(
                 f"| {rank} | {row['backbone']} | {int(row['decim_factor'])} | "
-                f"{length_str} | {_fmt_metric(row, 'test_mAP@0.5')} | "
+                f"{length_str} | {_fmt_metric(row, 'test_mAP@0.5') if has_test_metrics else 'deferred'} | "
                 f"{_fmt_metric(row, 'test_mAP@0.3')} | "
                 f"{_fmt_metric(row, 'test_mAP@0.7')} | "
                 f"{_fmt_metric(row, 'latency_median_ms')} | "

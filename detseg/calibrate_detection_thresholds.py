@@ -85,6 +85,19 @@ def _parse_targets(target: torch.Tensor, input_length: int) -> tuple[list, list]
     return known_rows, event_rows
 
 
+def _parse_all_targets(target: torch.Tensor, input_length: int) -> list:
+    rows = []
+    for row in target:
+        cid = int(row[0].item())
+        center = float(row[1].item())
+        width = float(row[2].item())
+        left = (center - width / 2.0) * input_length
+        right = (center + width / 2.0) * input_length
+        if right > left:
+            rows.append((cid, left, right))
+    return rows
+
+
 def _known_preds(preds):
     return [
         [
@@ -151,6 +164,12 @@ def _metrics_at(collected: dict, threshold: float) -> dict:
     )
     n_bg = len(collected["background_scores"])
     bg_fp = sum(float(score) >= float(threshold) for score in collected["background_scores"])
+    background_prediction_scores = collected.get("background_prediction_scores") or []
+    bg_fp_predictions = sum(
+        float(score) >= float(threshold)
+        for sample_scores in background_prediction_scores
+        for score in sample_scores
+    )
     return {
         "threshold": float(threshold),
         "known_mAP@0.5": float(known_map["mAP@0.5"]),
@@ -158,6 +177,7 @@ def _metrics_at(collected: dict, threshold: float) -> dict:
         "event_recall@0.5": _event_recall_at_iou(event_pred_rows, collected["event_gts"]),
         "background_samples": n_bg,
         "background_fp_samples": int(bg_fp),
+        "background_fp_predictions": int(bg_fp_predictions),
         "background_fpr": bg_fp / n_bg if n_bg else None,
     }
 
@@ -333,7 +353,9 @@ def _collect_split_predictions(
     preds_all = []
     known_gts = []
     event_gts = []
+    all_gts = []
     background_scores = []
+    background_prediction_scores = []
     background_sample_flags = []
     with torch.no_grad():
         for signals, targets in loader:
@@ -342,21 +364,27 @@ def _collect_split_predictions(
             preds_all.extend(batch_preds)
             for sample_preds, target in zip(batch_preds, targets):
                 known_rows, event_rows = _parse_targets(target, input_length)
+                all_rows = _parse_all_targets(target, input_length)
                 if is_background_loader:
                     known_rows = []
                     event_rows = []
+                    all_rows = []
                 known_gts.append(known_rows)
                 event_gts.append(event_rows)
+                all_gts.append(all_rows)
                 is_bg = not event_rows
                 background_sample_flags.append(is_bg)
                 if is_bg:
                     scores = [float(pred[1]) for pred in sample_preds]
                     background_scores.append(max(scores) if scores else 0.0)
+                    background_prediction_scores.append(scores)
     return {
         "preds": preds_all,
         "known_gts": known_gts,
         "event_gts": event_gts,
+        "all_gts": all_gts,
         "background_scores": background_scores,
+        "background_prediction_scores": background_prediction_scores,
         "background_sample_flags": background_sample_flags,
     }
 
@@ -407,6 +435,7 @@ def collect_predictions(
         input_length=runtime.input_length,
         is_background_loader=False,
     )
+    collected["sample_ids"] = [path.stem for path in split_set.signal_files]
     background_paths = _load_background_paths(background_manifest, split, repo_root)
     if max_samples is not None:
         background_paths = background_paths[:max_samples]
@@ -427,6 +456,7 @@ def collect_predictions(
             input_length=runtime.input_length,
             is_background_loader=True,
         )
+        bg_collected["sample_ids"] = [path.stem for path in background_paths]
         collected = _extend_collected(collected, bg_collected)
     return collected
 
