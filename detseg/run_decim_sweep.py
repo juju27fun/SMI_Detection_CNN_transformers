@@ -74,6 +74,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--epochs", type=int, default=50)
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--lr", type=float, default=2e-3)
+    p.add_argument("--class-weights", choices=["none", "balanced"], default="none",
+                   help="Positive-cell class weighting forwarded to train_detection.")
     p.add_argument("--native-length", type=int, default=65536,
                    help="Pre-decimation signal length. Default 65536 = nseq=4 x 16384.")
     p.add_argument("--decim-segment-length", type=int, default=None,
@@ -98,6 +100,13 @@ def _build_parser() -> argparse.ArgumentParser:
                         "(recommended ≥3 for swin1d / patchtst).")
     p.add_argument("--num-workers", type=int, default=None,
                    help="Forward --num-workers to every launched run.")
+    p.add_argument("--latency-warmup", type=int, default=None,
+                   help="Forward CPU latency warmup iterations to every run.")
+    p.add_argument("--latency-runs", type=int, default=None,
+                   help="Forward CPU latency measurement iterations to every run.")
+    p.add_argument("--defer-test", action="store_true",
+                   help="Forward --defer-test so checkpoints are selected on validation "
+                        "without evaluating the held-out test split.")
     p.add_argument("--wandb-offline", action="store_true")
     p.add_argument("--no-wandb", action="store_true")
     p.add_argument("--aggregate-only", action="store_true",
@@ -124,6 +133,7 @@ def _run_one(backbone: str, head: str, decim: int, seed: int, args) -> int:
         "--epochs", str(args.epochs),
         "--batch-size", str(args.batch_size),
         "--lr", str(args.lr),
+        "--class-weights", args.class_weights,
         "--data-dir", args.data_dir,
         "--output-dir", args.output_dir,
         "--decim-factor", str(decim),
@@ -138,6 +148,12 @@ def _run_one(backbone: str, head: str, decim: int, seed: int, args) -> int:
         cmd.extend(["--lr-warmup-epochs", str(args.lr_warmup_epochs)])
     if args.num_workers is not None:
         cmd.extend(["--num-workers", str(args.num_workers)])
+    if args.latency_warmup is not None:
+        cmd.extend(["--latency-warmup", str(args.latency_warmup)])
+    if args.latency_runs is not None:
+        cmd.extend(["--latency-runs", str(args.latency_runs)])
+    if args.defer_test:
+        cmd.append("--defer-test")
     if args.decim_segment_length is not None:
         cmd.extend(["--decim-segment-length", str(args.decim_segment_length)])
     if args.data_audit is not None:
@@ -194,6 +210,7 @@ def main() -> int:
     print(f"  Decims:    {decims}  -> input lengths {[args.native_length // d for d in decims]}")
     print(f"  Seeds:     {seeds}")
     print(f"  Epochs:    {args.epochs}")
+    print(f"  Class wts: {args.class_weights}")
     print(f"  Data:      {args.data_dir}")
     print(f"  Output:    {args.output_dir}")
     if any(d > 1 for d in decims):

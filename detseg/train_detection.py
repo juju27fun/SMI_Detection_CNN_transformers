@@ -45,6 +45,12 @@ except ImportError:  # pragma: no cover - exercised on lean training envs.
     wandb = None
 
 from detseg.data import AdaptiveBandpassDecimate, YoloSignalDataset, yolo_collate
+from detseg.data.z8_wave8like import (
+    guard_aware_development_metrics,
+    load_join_guard_geometry,
+    manifest_parity_validation_split,
+    subset_sample_ids,
+)
 from detseg.losses import DETR1DLoss, FCOS1DLoss, Yolo1DLoss
 from detseg.metrics import (
     compute_confusion_at_threshold,
@@ -291,6 +297,19 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Acceptable relative deviation around --param-budget (default 0.2 = ±20%%).")
     # Data
     p.add_argument("--data-dir", type=str, default="datasets/processed/yolo-v3/v1")
+    p.add_argument(
+        "--dataset-id",
+        type=str,
+        default=None,
+        help="Resolve the input through the workspace dataset registry, e.g. name@v4. "
+        "When provided it replaces --data-dir and is recorded in the result.",
+    )
+    p.add_argument(
+        "--dataset-manifest-sha256",
+        type=str,
+        default=None,
+        help="Optional exact registry-manifest hash required for --dataset-id.",
+    )
     p.add_argument("--num-workers", type=int, default=2)
     p.add_argument("--data-audit", choices=["off", "warn", "strict"], default="warn",
                    help="Run the non-destructive pre-training data gate. "
@@ -391,6 +410,26 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Tolerance metric mode. 'absolute' uses fixed sample counts "
                         "(default, legacy). 'relative_duration' expresses the collar "
                         "as a fraction of each GT duration, matching sed_eval.")
+    p.add_argument("--defer-test", action="store_true",
+                   help="Train and select the best checkpoint from validation, but do not "
+                        "run the held-out test split or write test metrics. Use this when "
+                        "calibration or a prespecified validation-only iteration must be "
+                        "frozen before the test is touched.")
+    p.add_argument(
+        "--development-group-split",
+        choices=["none", "manifest_parity"],
+        default="none",
+        help="Optionally split val by source-disjoint manifest group parity. "
+        "Even groups select the checkpoint/threshold; odd groups are read only "
+        "for the final development report.",
+    )
+    p.add_argument(
+        "--join-guard-objectness",
+        choices=["off", "yaml"],
+        default="off",
+        help="For YOLO, ignore objectness cells intersecting join guards declared "
+        "in dataset.yaml. Classification and box losses remain positive-only.",
+    )
     # Bookkeeping
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--run-id", type=str, default="run1")
@@ -447,13 +486,41 @@ def _seed_worker(worker_id: int) -> None:
 # ───────────────────────────────────────────────────────────────────
 def main():
     args = _build_parser().parse_args()
+    dataset_registry = None
+    if args.dataset_id:
+        from internship_workspace.config import Workspace
+        from internship_workspace.datasets import resolve_path, select_record
+
+        dataset_name, separator, dataset_version = args.dataset_id.partition("@")
+        workspace = Workspace.load()
+        record = select_record(
+            workspace,
+            dataset_name,
+            dataset_version if separator else None,
+        )
+        if (
+            args.dataset_manifest_sha256
+            and record.payload.get("manifest_sha256") != args.dataset_manifest_sha256
+        ):
+            raise ValueError(
+                f"registry manifest mismatch for {record.key}: expected "
+                f"{args.dataset_manifest_sha256}, got "
+                f"{record.payload.get('manifest_sha256')}"
+            )
+        args.data_dir = str(resolve_path(workspace, record))
+        args.dataset_id = record.key
+        dataset_registry = record.payload
+        print(
+            f"dataset={record.key} status={record.payload['status']} "
+            f"manifest_sha256={record.payload.get('manifest_sha256')}"
+        )
     class_names = load_dataset_class_names(args.data_dir, CLASS_NAMES)
     num_classes = len(class_names)
     max_long_samples = (
         None if args.data_audit_max_long_samples == 0
         else args.data_audit_max_long_samples
     )
-    enforce_pretraining_gate(
+    data_audit_report = enforce_pretraining_gate(
         data_dir=args.data_dir,
         mode=args.data_audit,
         decim_factor=args.decim_factor,
@@ -526,13 +593,36 @@ def main():
         f"{args.data_dir}/train", augment=True, aug_seed=args.seed,
         transform=decim_transform,
     )
-    val_set = YoloSignalDataset(
+    base_val_set = YoloSignalDataset(
         f"{args.data_dir}/val", augment=False, transform=decim_transform,
     )
-    test_set = YoloSignalDataset(
-        f"{args.data_dir}/test", augment=False, transform=decim_transform,
-    )
-    print(f"train={len(train_set)}  val={len(val_set)}  test={len(test_set)}")
+    val_set = base_val_set
+    development_report_set = None
+    development_split = None
+    if args.development_group_split == "manifest_parity":
+        if not args.defer_test:
+            raise ValueError(
+                "--development-group-split manifest_parity requires --defer-test"
+            )
+        val_set, development_report_set, development_split = (
+            manifest_parity_validation_split(
+                base_val_set,
+                pathlib.Path(args.data_dir) / "manifest.csv",
+            )
+        )
+    test_set = None
+    if not args.defer_test:
+        test_set = YoloSignalDataset(
+            f"{args.data_dir}/test", augment=False, transform=decim_transform,
+        )
+    test_count = len(test_set) if test_set is not None else "deferred"
+    print(f"train={len(train_set)}  val={len(val_set)}  test={test_count}")
+    if development_report_set is not None:
+        print(
+            "development split: "
+            f"selection={len(val_set)} report={len(development_report_set)} "
+            f"cross_sources={development_split['cross_partition_source_ids']}"
+        )
     print(f"classes={num_classes}: {class_names}")
     class_weight_tensor = None
     class_weights_json = None
@@ -559,11 +649,23 @@ def main():
         num_workers=args.num_workers, collate_fn=yolo_collate,
         worker_init_fn=_seed_worker,
     )
-    test_loader = DataLoader(
-        test_set, batch_size=args.batch_size, shuffle=False,
-        num_workers=args.num_workers, collate_fn=yolo_collate,
-        worker_init_fn=_seed_worker,
-    )
+    test_loader = None
+    if test_set is not None:
+        test_loader = DataLoader(
+            test_set, batch_size=args.batch_size, shuffle=False,
+            num_workers=args.num_workers, collate_fn=yolo_collate,
+            worker_init_fn=_seed_worker,
+        )
+    development_report_loader = None
+    if development_report_set is not None:
+        development_report_loader = DataLoader(
+            development_report_set,
+            batch_size=args.batch_size,
+            shuffle=False,
+            num_workers=args.num_workers,
+            collate_fn=yolo_collate,
+            worker_init_fn=_seed_worker,
+        )
 
     input_length = train_set[0][0].shape[-1]
     result_backbone = _result_backbone_name(args)
@@ -654,6 +756,30 @@ def main():
         model_macs = None
 
     # ── Loss / decode — head-specific ──
+    join_guard_geometry = None
+    objectness_valid_mask = None
+    if args.join_guard_objectness == "yaml":
+        if args.head != "yolo":
+            raise ValueError("--join-guard-objectness yaml is supported only for YOLO")
+        join_guard_geometry = load_join_guard_geometry(args.data_dir)
+        if join_guard_geometry is None:
+            raise ValueError("dataset.yaml does not declare a valid join guard geometry")
+        if join_guard_geometry.input_length != input_length:
+            raise ValueError(
+                f"join geometry input length {join_guard_geometry.input_length} "
+                f"!= model input length {input_length}"
+            )
+        objectness_valid_mask = join_guard_geometry.objectness_valid_mask(
+            num_cells=input_length // stride,
+            stride=stride,
+            device=device,
+        )
+        print(
+            "join guard objectness: "
+            f"ignored={int((~objectness_valid_mask).sum().item())}/"
+            f"{objectness_valid_mask.numel()} cells"
+        )
+
     if args.head == "yolo":
         loss_fn = Yolo1DLoss(
             num_classes=num_classes,
@@ -665,7 +791,13 @@ def main():
         )
 
         def compute_loss(out, targets):
-            return loss_fn(out, targets, input_length=input_length, stride=stride)
+            return loss_fn(
+                out,
+                targets,
+                input_length=input_length,
+                stride=stride,
+                objectness_valid_mask=objectness_valid_mask,
+            )
 
         def make_decode(score_thresh):
             return lambda out: decode_predictions(
@@ -737,7 +869,10 @@ def main():
         "total_params": total_params,
         "frozen_params": frozen_params,
         "model_macs": model_macs,
-        "dataset": args.data_dir,
+        "dataset": args.dataset_id or args.data_dir,
+        "dataset_path": args.data_dir,
+        "dataset_registry": dataset_registry,
+        "data_audit_status": data_audit_report["status"],
         "dataset_size": len(train_set),
         "epochs": args.epochs,
         "batch_size": args.batch_size,
@@ -790,6 +925,17 @@ def main():
         "moment_official_mode": (
             args.moment_official_mode if args.backbone == "moment_official" else None
         ),
+        "development_group_split": args.development_group_split,
+        "development_split": development_split,
+        "join_guard_objectness": args.join_guard_objectness,
+        "join_guard_geometry": (
+            join_guard_geometry.to_dict() if join_guard_geometry is not None else None
+        ),
+        "ignored_objectness_cells": (
+            int((~objectness_valid_mask).sum().item())
+            if objectness_valid_mask is not None
+            else 0
+        ),
     }
     pretrained_metadata = getattr(getattr(model, "backbone", model), "pretrained_metadata", None)
     if pretrained_metadata is not None:
@@ -834,6 +980,7 @@ def main():
     total_start = time.time()
     val_loss = float("nan")
     val_map50 = 0.0
+    history: list[dict[str, float | int]] = []
 
     ckpt_path = output_dir / f"{run_tag}_best.pth"
 
@@ -917,6 +1064,7 @@ def main():
         for k, v in train_parts_avg.items():
             log_dict[f"train/loss_{k.split('/', 1)[1]}"] = v
         run.log(log_dict)
+        history.append(dict(log_dict))
 
         if scheduler is not None:
             if isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
@@ -964,77 +1112,165 @@ def main():
         model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
         print(f"\n  Loaded best checkpoint from {ckpt_path}")
 
-    _, test_map, test_preds, test_gts = _evaluate(
-        model, test_loader, compute_loss, decode_train, device, input_length, num_classes,
-    )
-    # Re-run val at a permissive decoding threshold so the F1-optimal
-    # sweep has the full PR curve to work with.
-    val_preds_full, val_gts_full = _predictions_and_gts(
-        model, val_loader, device, input_length, decode_permissive,
-    )
-    ext = _extended_test_metrics(
-        val_preds_full, val_gts_full, test_preds, test_gts, input_length, num_classes,
-        collar_mode=args.collar_mode,
-    )
-    print(
-        f"  test mAP@0.3={test_map['mAP@0.3']:.3f}  "
-        f"mAP@0.5={test_map['mAP@0.5']:.3f}  "
-        f"mAP@0.7={test_map['mAP@0.7']:.3f}  "
-        f"mAP_mean={test_map['mAP_mean']:.3f}"
-    )
-    print(
-        f"  COCO: mAP@0.75={ext['coco']['mAP@0.75']:.3f}  "
-        f"mAP@[0.5:0.95]={ext['coco']['mAP@[0.5:0.95]']:.3f}"
-    )
-    print(
-        f"  F1-optimal threshold (val)={ext['f1_operating_threshold_val']:.2f}  "
-        f"macro-F1(test)={ext['prf_test_at_best']['macro']['f1']:.3f}  "
-        f"micro-F1(test)={ext['prf_test_at_best']['micro']['f1']:.3f}"
-    )
-    print(
-        f"  collar F1: tight={ext['collar_f1']['tight']['macro']['f1']:.3f}  "
-        f"loose={ext['collar_f1']['loose']['macro']['f1']:.3f}"
-    )
-    print(f"  TIDE: {ext['tide']['counts']}")
-    print(
-        f"  TIDE DeltaAP: cls={ext['tide_dap']['DeltaAP_cls']:+.3f}  "
-        f"loc={ext['tide_dap']['DeltaAP_loc']:+.3f}  "
-        f"dup={ext['tide_dap']['DeltaAP_dup']:+.3f}  "
-        f"bg={ext['tide_dap']['DeltaAP_bg']:+.3f}  "
-        f"fn={ext['tide_dap']['DeltaAP_fn']:+.3f}"
-    )
+    development_report = None
+    development_predictions_path = None
+    if development_report_loader is not None:
+        selection_preds, selection_gts = _predictions_and_gts(
+            model,
+            val_loader,
+            device,
+            input_length,
+            decode_permissive,
+        )
+        operating_threshold, selection_prf = pick_best_f1_threshold(
+            selection_preds,
+            selection_gts,
+            num_classes=num_classes,
+            iou_thresh=0.5,
+        )
+        report_preds, report_gts = _predictions_and_gts(
+            model,
+            development_report_loader,
+            device,
+            input_length,
+            decode_permissive,
+        )
+        if join_guard_geometry is None:
+            raise RuntimeError(
+                "development report requires --join-guard-objectness yaml"
+            )
+        development_report = {
+            "split": development_split,
+            "selection_operating_threshold": operating_threshold,
+            "selection_prf_at_threshold": selection_prf,
+            **guard_aware_development_metrics(
+                report_preds,
+                report_gts,
+                geometry=join_guard_geometry,
+                num_classes=num_classes,
+                operating_threshold=operating_threshold,
+            ),
+        }
+        prediction_dir = output_dir / "predictions"
+        prediction_dir.mkdir(parents=True, exist_ok=True)
+        development_predictions_path = (
+            prediction_dir / f"{run_tag}-development-report.json"
+        )
+        with development_predictions_path.open("w", encoding="utf-8") as handle:
+            json.dump(
+                {
+                    "schema_version": 1,
+                    "run_tag": run_tag,
+                    "dataset": args.dataset_id or args.data_dir,
+                    "sample_ids": subset_sample_ids(development_report_set),
+                    "operating_threshold": operating_threshold,
+                    "join_guard_geometry": join_guard_geometry.to_dict(),
+                    "predictions_at_score_ge_0.01": report_preds,
+                    "ground_truths": report_gts,
+                },
+                handle,
+                indent=2,
+            )
+            handle.write("\n")
+        raw_map = development_report["raw"]["map"]
+        non_guard_map = development_report["non_guard"]["map"]
+        guard = development_report["guard"]
+        alarm = development_report["shortcut_alarm"]
+        print(
+            "  development report: "
+            f"raw mAP@0.5={raw_map['mAP@0.5']:.3f} "
+            f"non-guard mAP@0.5={non_guard_map['mAP@0.5']:.3f} "
+            f"guard predictions/join={guard['predictions_per_join']:.4f} "
+            f"shortcut_alarm={alarm['triggered']}"
+        )
+        run.summary["development_report/raw_mAP@0.5"] = raw_map["mAP@0.5"]
+        run.summary["development_report/non_guard_mAP@0.5"] = non_guard_map["mAP@0.5"]
+        run.summary["development_report/guard_predictions_per_join"] = guard[
+            "predictions_per_join"
+        ]
+        run.summary["development_report/guard_fraction_of_fp"] = guard[
+            "fraction_of_raw_false_positives"
+        ]
+        run.summary["development_report/shortcut_alarm"] = int(alarm["triggered"])
 
-    run.summary["test/mAP@0.3"] = test_map["mAP@0.3"]
-    run.summary["test/mAP@0.5"] = test_map["mAP@0.5"]
-    run.summary["test/mAP@0.7"] = test_map["mAP@0.7"]
-    run.summary["test/mAP@0.75"] = ext["coco"]["mAP@0.75"]
-    run.summary["test/mAP@[0.5:0.95]"] = ext["coco"]["mAP@[0.5:0.95]"]
-    run.summary["test/mAP_mean"] = test_map["mAP_mean"]
-    run.summary["test/accuracy"] = test_map["mAP@0.5"]  # cross-task alias
-    # Operating-point P/R/F1
-    run.summary["test/f1_operating_threshold"] = ext["f1_operating_threshold_val"]
-    run.summary["test/macro_f1"] = ext["prf_test_at_best"]["macro"]["f1"]
-    run.summary["test/micro_f1"] = ext["prf_test_at_best"]["micro"]["f1"]
-    run.summary["test/macro_precision"] = ext["prf_test_at_best"]["macro"]["precision"]
-    run.summary["test/macro_recall"] = ext["prf_test_at_best"]["macro"]["recall"]
-    # Collar F1
-    run.summary["test/collar_f1_tight"] = ext["collar_f1"]["tight"]["macro"]["f1"]
-    run.summary["test/collar_f1_loose"] = ext["collar_f1"]["loose"]["macro"]["f1"]
-    # TIDE
-    for err_type, count in ext["tide"]["counts"].items():
-        run.summary[f"test/tide_count_{err_type}"] = count
-    for err_type in ("cls", "loc", "dup", "bg", "fn"):
-        run.summary[f"test/tide_DeltaAP_{err_type}"] = ext["tide_dap"][f"DeltaAP_{err_type}"]
-    run.summary["test/tide_mAP_all_fixed"] = ext["tide_dap"]["mAP_all_fixed"]
+    test_map = None
+    ext = None
+    per_class = None
+    if args.defer_test:
+        print("  Held-out test evaluation deferred by --defer-test")
+        run.summary["test/status"] = "deferred"
+    else:
+        _, test_map, test_preds, test_gts = _evaluate(
+            model, test_loader, compute_loss, decode_train, device, input_length, num_classes,
+        )
+        # Re-run val at a permissive decoding threshold so the F1-optimal
+        # sweep has the full PR curve to work with.
+        val_preds_full, val_gts_full = _predictions_and_gts(
+            model, val_loader, device, input_length, decode_permissive,
+        )
+        ext = _extended_test_metrics(
+            val_preds_full, val_gts_full, test_preds, test_gts, input_length, num_classes,
+            collar_mode=args.collar_mode,
+        )
+        print(
+            f"  test mAP@0.3={test_map['mAP@0.3']:.3f}  "
+            f"mAP@0.5={test_map['mAP@0.5']:.3f}  "
+            f"mAP@0.7={test_map['mAP@0.7']:.3f}  "
+            f"mAP_mean={test_map['mAP_mean']:.3f}"
+        )
+        print(
+            f"  COCO: mAP@0.75={ext['coco']['mAP@0.75']:.3f}  "
+            f"mAP@[0.5:0.95]={ext['coco']['mAP@[0.5:0.95]']:.3f}"
+        )
+        print(
+            f"  F1-optimal threshold (val)={ext['f1_operating_threshold_val']:.2f}  "
+            f"macro-F1(test)={ext['prf_test_at_best']['macro']['f1']:.3f}  "
+            f"micro-F1(test)={ext['prf_test_at_best']['micro']['f1']:.3f}"
+        )
+        print(
+            f"  collar F1: tight={ext['collar_f1']['tight']['macro']['f1']:.3f}  "
+            f"loose={ext['collar_f1']['loose']['macro']['f1']:.3f}"
+        )
+        print(f"  TIDE: {ext['tide']['counts']}")
+        print(
+            f"  TIDE DeltaAP: cls={ext['tide_dap']['DeltaAP_cls']:+.3f}  "
+            f"loc={ext['tide_dap']['DeltaAP_loc']:+.3f}  "
+            f"dup={ext['tide_dap']['DeltaAP_dup']:+.3f}  "
+            f"bg={ext['tide_dap']['DeltaAP_bg']:+.3f}  "
+            f"fn={ext['tide_dap']['DeltaAP_fn']:+.3f}"
+        )
 
-    # Per-class AP table
-    per_class = test_map.get("per_class_AP@0.5", [])
-    rows = []
-    for cid, ap in enumerate(per_class):
-        name = class_names[cid] if cid < len(class_names) else f"class_{cid}"
-        rows.append([name, None if ap != ap else round(float(ap), 4)])  # NaN -> None
-    if not args.no_wandb:
-        run.log({"test/per_class_AP": wandb.Table(columns=["Class", "AP@0.5"], data=rows)})
+        run.summary["test/mAP@0.3"] = test_map["mAP@0.3"]
+        run.summary["test/mAP@0.5"] = test_map["mAP@0.5"]
+        run.summary["test/mAP@0.7"] = test_map["mAP@0.7"]
+        run.summary["test/mAP@0.75"] = ext["coco"]["mAP@0.75"]
+        run.summary["test/mAP@[0.5:0.95]"] = ext["coco"]["mAP@[0.5:0.95]"]
+        run.summary["test/mAP_mean"] = test_map["mAP_mean"]
+        run.summary["test/accuracy"] = test_map["mAP@0.5"]  # cross-task alias
+        # Operating-point P/R/F1
+        run.summary["test/f1_operating_threshold"] = ext["f1_operating_threshold_val"]
+        run.summary["test/macro_f1"] = ext["prf_test_at_best"]["macro"]["f1"]
+        run.summary["test/micro_f1"] = ext["prf_test_at_best"]["micro"]["f1"]
+        run.summary["test/macro_precision"] = ext["prf_test_at_best"]["macro"]["precision"]
+        run.summary["test/macro_recall"] = ext["prf_test_at_best"]["macro"]["recall"]
+        # Collar F1
+        run.summary["test/collar_f1_tight"] = ext["collar_f1"]["tight"]["macro"]["f1"]
+        run.summary["test/collar_f1_loose"] = ext["collar_f1"]["loose"]["macro"]["f1"]
+        # TIDE
+        for err_type, count in ext["tide"]["counts"].items():
+            run.summary[f"test/tide_count_{err_type}"] = count
+        for err_type in ("cls", "loc", "dup", "bg", "fn"):
+            run.summary[f"test/tide_DeltaAP_{err_type}"] = ext["tide_dap"][f"DeltaAP_{err_type}"]
+        run.summary["test/tide_mAP_all_fixed"] = ext["tide_dap"]["mAP_all_fixed"]
+
+        # Per-class AP table
+        per_class = test_map.get("per_class_AP@0.5", [])
+        rows = []
+        for cid, ap in enumerate(per_class):
+            name = class_names[cid] if cid < len(class_names) else f"class_{cid}"
+            rows.append([name, None if ap != ap else round(float(ap), 4)])  # NaN -> None
+        if not args.no_wandb:
+            run.log({"test/per_class_AP": wandb.Table(columns=["Class", "AP@0.5"], data=rows)})
 
     # ── Efficiency metrics ──
     # Latency is measured on CPU (single-thread, batch=1) — closest proxy
@@ -1069,10 +1305,23 @@ def main():
         "backbone": result_backbone,
         "backbone_factory": args.backbone,
         "head": args.head,
-        "dataset": args.data_dir,
+        "dataset": args.dataset_id or args.data_dir,
+        "dataset_path": args.data_dir,
+        "dataset_registry": dataset_registry,
+        "data_audit": {
+            "status": data_audit_report["status"],
+            "dataset_kind": data_audit_report["dataset_kind"],
+            "issues": data_audit_report["issues"],
+            "preprocessing": data_audit_report.get("preprocessing"),
+        },
         "train_samples": len(train_set),
         "val_samples": len(val_set),
-        "test_samples": len(test_set),
+        "development_report_samples": (
+            len(development_report_set)
+            if development_report_set is not None
+            else None
+        ),
+        "test_samples": len(test_set) if test_set is not None else None,
         "epochs": args.epochs,
         "batch_size": args.batch_size,
         "optimizer": args.optimizer,
@@ -1112,40 +1361,69 @@ def main():
         "final_val_accuracy": round(val_map50, 4),
         "final_val_loss": round(val_loss, 4),
         "total_training_time_sec": round(total_time, 2),
-        "test_mAP@0.3": round(test_map["mAP@0.3"], 4),
-        "test_mAP@0.5": round(test_map["mAP@0.5"], 4),
-        "test_mAP@0.7": round(test_map["mAP@0.7"], 4),
-        "test_mAP_mean": round(test_map["mAP_mean"], 4),
-        "test_mAP@0.75": round(ext["coco"]["mAP@0.75"], 4),
-        "test_mAP@[0.5:0.95]": round(ext["coco"]["mAP@[0.5:0.95]"], 4),
-        "test_mAP_per_iou": {str(k): round(v, 4) for k, v in ext["coco"]["mAP_per_iou"].items()},
-        "per_class_AP@0.5": [None if ap != ap else round(float(ap), 4) for ap in per_class],
-        "test_f1_operating_threshold": round(ext["f1_operating_threshold_val"], 3),
-        "test_macro_f1": round(ext["prf_test_at_best"]["macro"]["f1"], 4),
-        "test_micro_f1": round(ext["prf_test_at_best"]["micro"]["f1"], 4),
-        "test_per_class_prf": [
-            {k: round(pc[k], 4) if isinstance(pc[k], float) else pc[k] for k in pc}
-            for pc in ext["prf_test_at_best"]["per_class"]
-        ],
-        "test_collar_f1": {
-            "tight": {
-                "collar": ext["collar_f1"]["tight"]["collar"],
-                "macro_f1": round(ext["collar_f1"]["tight"]["macro"]["f1"], 4),
-                "micro_f1": round(ext["collar_f1"]["tight"]["micro"]["f1"], 4),
-            },
-            "loose": {
-                "collar": ext["collar_f1"]["loose"]["collar"],
-                "macro_f1": round(ext["collar_f1"]["loose"]["macro"]["f1"], 4),
-                "micro_f1": round(ext["collar_f1"]["loose"]["micro"]["f1"], 4),
-            },
-        },
-        "test_tide": ext["tide"],
-        "test_tide_dap": {k: round(v, 4) for k, v in ext["tide_dap"].items()},
-        "test_scale_metrics": ext["scale"],
-        "test_pr_curves": ext["pr_curves"],
-        "test_confusion_at_f1": ext["confusion"],
+        "test_status": "deferred" if args.defer_test else "complete",
+        "development_group_split": args.development_group_split,
+        "development_split": development_split,
+        "join_guard_objectness": args.join_guard_objectness,
+        "join_guard_geometry": (
+            join_guard_geometry.to_dict() if join_guard_geometry is not None else None
+        ),
+        "ignored_objectness_cells": (
+            int((~objectness_valid_mask).sum().item())
+            if objectness_valid_mask is not None
+            else 0
+        ),
+        "history": history,
+        "development_report": development_report,
+        "development_predictions": (
+            str(development_predictions_path)
+            if development_predictions_path is not None
+            else None
+        ),
+        "checkpoint": str(ckpt_path),
         "timestamp": datetime.now().isoformat(timespec="seconds"),
     }
+    if not args.defer_test:
+        result.update(
+            {
+                "test_mAP@0.3": round(test_map["mAP@0.3"], 4),
+                "test_mAP@0.5": round(test_map["mAP@0.5"], 4),
+                "test_mAP@0.7": round(test_map["mAP@0.7"], 4),
+                "test_mAP_mean": round(test_map["mAP_mean"], 4),
+                "test_mAP@0.75": round(ext["coco"]["mAP@0.75"], 4),
+                "test_mAP@[0.5:0.95]": round(ext["coco"]["mAP@[0.5:0.95]"], 4),
+                "test_mAP_per_iou": {
+                    str(k): round(v, 4) for k, v in ext["coco"]["mAP_per_iou"].items()
+                },
+                "per_class_AP@0.5": [
+                    None if ap != ap else round(float(ap), 4) for ap in per_class
+                ],
+                "test_f1_operating_threshold": round(ext["f1_operating_threshold_val"], 3),
+                "test_macro_f1": round(ext["prf_test_at_best"]["macro"]["f1"], 4),
+                "test_micro_f1": round(ext["prf_test_at_best"]["micro"]["f1"], 4),
+                "test_per_class_prf": [
+                    {k: round(pc[k], 4) if isinstance(pc[k], float) else pc[k] for k in pc}
+                    for pc in ext["prf_test_at_best"]["per_class"]
+                ],
+                "test_collar_f1": {
+                    "tight": {
+                        "collar": ext["collar_f1"]["tight"]["collar"],
+                        "macro_f1": round(ext["collar_f1"]["tight"]["macro"]["f1"], 4),
+                        "micro_f1": round(ext["collar_f1"]["tight"]["micro"]["f1"], 4),
+                    },
+                    "loose": {
+                        "collar": ext["collar_f1"]["loose"]["collar"],
+                        "macro_f1": round(ext["collar_f1"]["loose"]["macro"]["f1"], 4),
+                        "micro_f1": round(ext["collar_f1"]["loose"]["micro"]["f1"], 4),
+                    },
+                },
+                "test_tide": ext["tide"],
+                "test_tide_dap": {k: round(v, 4) for k, v in ext["tide_dap"].items()},
+                "test_scale_metrics": ext["scale"],
+                "test_pr_curves": ext["pr_curves"],
+                "test_confusion_at_f1": ext["confusion"],
+            }
+        )
     if pretrained_metadata is not None:
         result["pretrained_metadata"] = pretrained_metadata
     json_path = runs_dir / f"{run_tag}.json"

@@ -50,7 +50,8 @@ Use this skill when editing `detseg/plotting.py`, figure data loaders, palette/f
 ## Validation
 
 - Regenerate the affected PDF.
-- Confirm output path under `detseg_output_combined/figures/` or the requested figures directory.
+- Confirm output is below the manifested P1 artifact run, normally
+  `artifacts/SMI_Detection_CNN_transformers/combined/<run-id>/figures/`.
 - Confirm the PDF is vector-oriented and no PNG/JPG sibling was created.
 - For figure data issues, inspect run JSONs and `summary.csv` before changing plot code.
 - When plotting a multi-head zoo, respect `--head-filter` unless the figure is explicitly a cross-head comparison.

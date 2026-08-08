@@ -106,6 +106,42 @@ def _source_paths(source_root: Path, split: str, stem: str) -> tuple[Path, Path]
     )
 
 
+def _manifest_source_files(row: dict[str, str]) -> list[str]:
+    value = row.get("source_files") or row.get("source_ids") or ""
+    return [item for item in value.split(";") if item]
+
+
+def _manifest_permutation(row: dict[str, str]) -> list[int]:
+    value = row.get("perm_order") or row.get("permutation") or ""
+    return [int(item) for item in value.split(",") if item != ""]
+
+
+def _resolve_registered_source(generation: dict[str, Any]) -> Path:
+    """Resolve either legacy path metadata or a registered parent dataset ID."""
+
+    legacy = generation.get("source_dataset")
+    if legacy:
+        candidate = Path(str(legacy))
+        if candidate.is_dir():
+            return candidate
+
+    registered = str(generation.get("source_dataset_id") or "")
+    if registered:
+        dataset_id, separator, version = registered.partition("@")
+        try:
+            from internship_workspace.config import Workspace
+            from internship_workspace.datasets import resolve_path, select_record
+
+            workspace = Workspace.load()
+            record = select_record(workspace, dataset_id, version if separator else None)
+            return resolve_path(workspace, record)
+        except Exception:
+            # The caller reports a precise missing-source issue below. Keeping
+            # this audit importable in the standalone project is intentional.
+            pass
+    return Path(str(legacy)) if legacy else Path("/__unresolved_registered_dataset__")
+
+
 @lru_cache(maxsize=4096)
 def _load_source_signal(path: str) -> np.ndarray:
     return np.load(path)
@@ -161,9 +197,10 @@ def _expected_long_labels(
     long_len: int,
     noise_pad: int,
     saturation_by_source: dict[tuple[str, str], list[tuple[int, int]]] | None = None,
+    allowed_class_ids: set[int] | None = None,
 ) -> list[tuple[int, float, float]]:
-    source_files = row["source_files"].split(";")
-    perm = [int(x) for x in row["perm_order"].split(",") if x]
+    source_files = _manifest_source_files(row)
+    perm = _manifest_permutation(row)
     split = row["split"]
     saturation_by_source = saturation_by_source or {}
 
@@ -179,6 +216,8 @@ def _expected_long_labels(
             segment_len=segment_len,
             saturation_intervals=sat_intervals,
         ):
+            if allowed_class_ids is not None and cid not in allowed_class_ids:
+                continue
             out_left = left + k * segment_len
             out_right = right + k * segment_len
             center = (out_left + out_right) / (2.0 * long_len)
@@ -254,8 +293,8 @@ def _check_segment_interiors(
     noise_pad: int,
     saturation_by_source: dict[tuple[str, str], list[tuple[int, int]]] | None = None,
 ) -> tuple[int, float]:
-    source_files = row["source_files"].split(";")
-    perm = [int(x) for x in row["perm_order"].split(",") if x]
+    source_files = _manifest_source_files(row)
+    perm = _manifest_permutation(row)
     split = row["split"]
     saturation_by_source = saturation_by_source or {}
     mismatches = 0
@@ -320,7 +359,7 @@ def audit_long_sequence(
     meta = _load_yaml(yaml_path)
     generation = meta.get("generation_params") if isinstance(meta.get("generation_params"), dict) else {}
     lengths = meta.get("signal_lengths") if isinstance(meta.get("signal_lengths"), dict) else {}
-    source_root = Path(generation.get("source_dataset", ""))
+    source_root = _resolve_registered_source(generation)
     segment_len = int(generation.get("segment_len") or lengths.get("source_segment") or 0)
     nseq = int(generation.get("nseq") or 0)
     noise_pad = int(generation.get("noise_pad") or 0)
@@ -332,6 +371,12 @@ def audit_long_sequence(
         else {"enabled": False}
     )
     source_interiors_preserved = not bool(post_concat_bandpass.get("enabled"))
+    raw_allowed_class_ids = generation.get("label_class_ids")
+    allowed_class_ids = (
+        {int(value) for value in raw_allowed_class_ids}
+        if isinstance(raw_allowed_class_ids, list)
+        else None
+    )
     if not source_root.is_dir():
         issues.append(_issue("error", "missing_source_dataset", f"source dataset not found: {source_root}"))
     if segment_len <= 0 or nseq <= 1 or long_len <= 0:
@@ -394,6 +439,7 @@ def audit_long_sequence(
                 long_len=long_len,
                 noise_pad=noise_pad,
                 saturation_by_source=saturation_by_source,
+                allowed_class_ids=allowed_class_ids,
             )
             ok, delta = _label_delta(expected_labels, actual_labels)
             split_max_label_delta = max(split_max_label_delta, delta)
@@ -421,7 +467,7 @@ def audit_long_sequence(
             jumps.extend(sample_jumps)
             edge_body.extend(sample_edge_body)
             rmscv.append(_block_rms_cv(long_signal, rms_blocks))
-            for src in row["source_files"].split(";"):
+            for src in _manifest_source_files(row):
                 source_reuse[f"{split}/{src}"] += 1
 
         total_label_errors += label_errors

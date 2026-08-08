@@ -18,7 +18,9 @@ Use this skill when editing benchmark orchestration, result aggregation, leaderb
 
 ## Outputs
 
-Each task orchestrator writes:
+Place every output directory below a manifested
+`artifacts/SMI_Detection_CNN_transformers/<task>/<run-id>/`. Each task
+orchestrator writes:
 
 - `<output_dir>/runs/*.json`
 - `<output_dir>/summary.csv`
@@ -27,7 +29,8 @@ Each task orchestrator writes:
 - decimation sweep: `<output_dir>/summary_by_backbone_decim.csv`
 - `<output_dir>/leaderboard.md`
 
-The cross-task aggregator writes combined outputs to `detseg_output_combined/`.
+Write cross-task aggregation below
+`artifacts/SMI_Detection_CNN_transformers/combined/<run-id>/`.
 
 ## Cross-Task Aggregation
 

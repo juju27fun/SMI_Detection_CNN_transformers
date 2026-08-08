@@ -1,14 +1,17 @@
 ---
 name: detseg-data-integrity
-description: Use for P1 dataset generation, data loading, pre-training gates, signal filtering, decimation, concatenation, visualization/export discrepancies, label integrity, manifest checks, and any change that can affect signal or label reliability.
+description: Use for P1 data loading, pre-training gates, filtering, decimation, concatenation, visualization/export fidelity, label integrity, manifest checks, and conclusions affected by signal or label reliability.
 ---
 
 # Detseg Data Integrity
 
-Use this skill whenever work touches data generation, dataset loading,
-normalization, augmentation, filtering, decimation, long-sequence assembly,
-visualization, exported predictions, SNR/decimation sweeps, preflight gates,
-or conclusions drawn from generated datasets.
+Use this skill for dataset loading, normalization, augmentation, filtering,
+decimation, long-sequence assembly, visualization, exported predictions,
+SNR/decimation sweeps, preflight gates, or dataset-dependent conclusions.
+
+P1 consumes and audits registered datasets. Route new dataset generation,
+repair, registration, and provenance to `particles2SNR-pipeline`; do not promote
+or mutate dataset versions from this repository.
 
 ## Core Rule
 
@@ -116,7 +119,7 @@ Summaries must distinguish:
 - waveform integrity risk: modulation, discontinuities, filtering leakage;
 - reproducibility risk: missing generation params, stale YAML counts.
 
-Prefer writing durable findings to `DATASET_PIPELINE_AUDIT.md` or a clearly
-named follow-up audit report when the task is investigative.
+Write durable findings under the workspace artifact run or tracked `docs/`;
+never create an unmanifested project-local report tree.
 
 Use `docs/datasets/DATA_INTEGRITY_TESTING_METHODOLOGY.md` as the methodology source when writing or updating durable audit reports.

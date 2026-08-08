@@ -20,6 +20,7 @@ def test_metrics_treat_unclear_as_event_not_known_class():
         "known_gts": [[], [(0, 1.0, 5.0)], []],
         "event_gts": [[(0, 10.0, 20.0)], [(0, 1.0, 5.0)], []],
         "background_scores": [0.8],
+        "background_prediction_scores": [[0.8, 0.6]],
     }
 
     row = _metrics_at(collected, 0.5)
@@ -27,3 +28,4 @@ def test_metrics_treat_unclear_as_event_not_known_class():
     assert row["known_mAP@0.5"] == 1.0
     assert row["event_recall@0.5"] == 1.0
     assert row["background_fpr"] == 1.0
+    assert row["background_fp_predictions"] == 2
