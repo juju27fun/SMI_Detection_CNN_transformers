@@ -1,5 +1,13 @@
 from detseg.metrics.collar_f1 import compute_collar_f1, report_collar_f1_tight_loose
-from detseg.metrics.decode import decode_predictions, nms_1d, iou_1d
+from detseg.metrics.decode import (
+    DenseYoloBatch,
+    SelectedYoloProposal,
+    decode_dense_predictions,
+    decode_predictions,
+    iou_1d,
+    nms_1d,
+    select_dense_predictions,
+)
 from detseg.metrics.decode_detr import decode_detr_predictions
 from detseg.metrics.decode_fcos import decode_fcos_predictions
 from detseg.metrics.map1d import (
@@ -37,6 +45,10 @@ from detseg.metrics.tide import (
 
 __all__ = [
     "decode_predictions",
+    "decode_dense_predictions",
+    "select_dense_predictions",
+    "DenseYoloBatch",
+    "SelectedYoloProposal",
     "decode_detr_predictions",
     "decode_fcos_predictions",
     "nms_1d",
