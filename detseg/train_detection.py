@@ -91,6 +91,23 @@ CLASS_NAMES = ["2um", "4um", "10um"]
 NUM_CLASSES = 3
 
 
+def remap_targets_class_agnostic(targets: list[torch.Tensor]) -> list[torch.Tensor]:
+    """Copy targets and map every foreground class to the single event class."""
+    remapped: list[torch.Tensor] = []
+    for target in targets:
+        current = target.clone()
+        if current.numel():
+            current[:, 0] = 0
+        remapped.append(current)
+    return remapped
+
+
+def class_agnostic_yolo_collate(batch):
+    """Preserve target geometry while applying the runtime event-class map."""
+    signals, targets = yolo_collate(batch)
+    return signals, remap_targets_class_agnostic(targets)
+
+
 def _count_target_classes(dataset: YoloSignalDataset, num_classes: int) -> np.ndarray:
     counts = np.zeros(num_classes, dtype=np.int64)
     for signal_path in dataset.signal_files:
@@ -331,6 +348,13 @@ def _build_parser() -> argparse.ArgumentParser:
                         "signal_lengths.source_segment when available. Filtering each "
                         "source segment independently avoids FFT leakage across "
                         "artificial joins in data/yolo/legacy/yolo_dataset_long.")
+    p.add_argument(
+        "--target-mode",
+        choices=["multiclass", "class_agnostic"],
+        default="multiclass",
+        help="Runtime target contract. class_agnostic maps every GT to event=0 "
+        "and disables the YOLO classification loss.",
+    )
     # Training
     p.add_argument("--epochs", type=int, default=50)
     p.add_argument("--batch-size", type=int, default=32)
@@ -514,8 +538,17 @@ def main():
             f"dataset={record.key} status={record.payload['status']} "
             f"manifest_sha256={record.payload.get('manifest_sha256')}"
         )
-    class_names = load_dataset_class_names(args.data_dir, CLASS_NAMES)
-    num_classes = len(class_names)
+    dataset_class_names = load_dataset_class_names(args.data_dir, CLASS_NAMES)
+    if args.target_mode == "class_agnostic":
+        if args.head != "yolo":
+            raise ValueError("--target-mode class_agnostic is supported only for YOLO")
+        class_names = ["event"]
+        num_classes = 1
+        effective_lambda_cls = 0.0
+    else:
+        class_names = dataset_class_names
+        num_classes = len(class_names)
+        effective_lambda_cls = float(args.lambda_cls)
     max_long_samples = (
         None if args.data_audit_max_long_samples == 0
         else args.data_audit_max_long_samples
@@ -626,34 +659,41 @@ def main():
     print(f"classes={num_classes}: {class_names}")
     class_weight_tensor = None
     class_weights_json = None
-    if args.class_weights == "balanced":
+    if args.class_weights == "balanced" and args.target_mode == "multiclass":
         class_weight_tensor = _balanced_class_weights(train_set, num_classes)
         class_weights_json = {
             class_names[idx]: float(class_weight_tensor[idx])
             for idx in range(num_classes)
         }
         print(f"class_weights={class_weights_json}")
+    elif args.target_mode == "class_agnostic":
+        print("target_mode=class_agnostic: runtime remap enabled, lambda_cls=0")
 
     # Deterministic shuffling: bind a seeded Generator to the train loader,
     # and install worker_init_fn on every loader so worker-local RNGs
     # (numpy, random) are reseeded per worker id.
     loader_gen = torch.Generator()
     loader_gen.manual_seed(args.seed)
+    collate_fn = (
+        class_agnostic_yolo_collate
+        if args.target_mode == "class_agnostic"
+        else yolo_collate
+    )
     train_loader = DataLoader(
         train_set, batch_size=args.batch_size, shuffle=True,
-        num_workers=args.num_workers, collate_fn=yolo_collate, drop_last=True,
+        num_workers=args.num_workers, collate_fn=collate_fn, drop_last=True,
         worker_init_fn=_seed_worker, generator=loader_gen,
     )
     val_loader = DataLoader(
         val_set, batch_size=args.batch_size, shuffle=False,
-        num_workers=args.num_workers, collate_fn=yolo_collate,
+        num_workers=args.num_workers, collate_fn=collate_fn,
         worker_init_fn=_seed_worker,
     )
     test_loader = None
     if test_set is not None:
         test_loader = DataLoader(
             test_set, batch_size=args.batch_size, shuffle=False,
-            num_workers=args.num_workers, collate_fn=yolo_collate,
+            num_workers=args.num_workers, collate_fn=collate_fn,
             worker_init_fn=_seed_worker,
         )
     development_report_loader = None
@@ -663,7 +703,7 @@ def main():
             batch_size=args.batch_size,
             shuffle=False,
             num_workers=args.num_workers,
-            collate_fn=yolo_collate,
+            collate_fn=collate_fn,
             worker_init_fn=_seed_worker,
         )
 
@@ -784,7 +824,7 @@ def main():
         loss_fn = Yolo1DLoss(
             num_classes=num_classes,
             lambda_obj=args.lambda_obj,
-            lambda_cls=args.lambda_cls,
+            lambda_cls=effective_lambda_cls,
             lambda_box=args.lambda_box,
             pos_weight=args.pos_weight,
             class_weights=class_weight_tensor,
@@ -892,6 +932,8 @@ def main():
         "native_length": args.native_length,
         "num_classes": num_classes,
         "class_names": class_names,
+        "dataset_class_names": dataset_class_names,
+        "target_mode": args.target_mode,
         "hardware": hardware,
         "class_weights_mode": args.class_weights,
         "class_weights": class_weights_json,
@@ -902,7 +944,7 @@ def main():
         "amp_dtype": args.amp_dtype,
         # YOLO-specific
         "lambda_obj": args.lambda_obj,
-        "lambda_cls": args.lambda_cls,
+        "lambda_cls": effective_lambda_cls,
         "lambda_box": args.lambda_box,
         # FCOS-specific
         "lambda_bbox": args.lambda_bbox,
