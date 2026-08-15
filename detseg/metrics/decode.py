@@ -166,10 +166,23 @@ def select_dense_predictions(
     if max_per_signal < 0:
         raise ValueError("max_per_signal must be non-negative")
 
-    ranking_scores = dense.native_score if ranking == "native" else dense.objectness
+    # NMS is a small, branch-heavy post-processing step.  Keeping it on CUDA
+    # would force one device synchronization per retained cell through
+    # ``Tensor.item()``.  Copy the 512-cell batch once and perform the exact
+    # same deterministic operations on CPU.
+    objectness = dense.objectness.detach().cpu()
+    boxes = dense.boxes.detach().cpu()
+    class_probabilities = dense.class_probabilities.detach().cpu()
+    valid = dense.valid.detach().cpu()
+    cell_index = dense.cell_index.detach().cpu()
+    ranking_scores = (
+        objectness * class_probabilities.max(dim=-1).values
+        if ranking == "native"
+        else objectness
+    )
     selected: List[List[SelectedYoloProposal]] = []
-    for batch_index in range(dense.objectness.shape[0]):
-        mask = dense.valid[batch_index].clone()
+    for batch_index in range(objectness.shape[0]):
+        mask = valid[batch_index].clone()
         if min_ranking_score is not None:
             mask &= ranking_scores[batch_index] > min_ranking_score
         valid_indices = torch.nonzero(mask, as_tuple=False).squeeze(1)
@@ -178,7 +191,7 @@ def select_dense_predictions(
             continue
 
         keep_local = nms_1d(
-            dense.boxes[batch_index, valid_indices],
+            boxes[batch_index, valid_indices],
             ranking_scores[batch_index, valid_indices],
             iou_threshold=nms_iou,
         )
@@ -188,13 +201,13 @@ def select_dense_predictions(
 
         batch_proposals: List[SelectedYoloProposal] = []
         for index in keep.tolist():
-            probabilities = dense.class_probabilities[batch_index, index]
+            probabilities = class_probabilities[batch_index, index]
             batch_proposals.append(
                 SelectedYoloProposal(
-                    cell_index=int(dense.cell_index[index].item()),
-                    objectness=float(dense.objectness[batch_index, index].item()),
-                    left=float(dense.boxes[batch_index, index, 0].item()),
-                    right=float(dense.boxes[batch_index, index, 1].item()),
+                    cell_index=int(cell_index[index].item()),
+                    objectness=float(objectness[batch_index, index].item()),
+                    left=float(boxes[batch_index, index, 0].item()),
+                    right=float(boxes[batch_index, index, 1].item()),
                     class_probabilities=tuple(float(value) for value in probabilities.tolist()),
                 )
             )
