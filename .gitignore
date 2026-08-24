@@ -12,7 +12,7 @@ build/
 dist/
 
 # Shared workspace roots replace project-local payload trees.
-data/
+/data/
 outputs/
 /wandb/
 visualizations/
